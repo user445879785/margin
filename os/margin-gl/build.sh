@@ -12,7 +12,7 @@ cat > stubs/libc.c <<'S'
 void __libc_init(){} int snprintf(){return 0;} long write(){return 0;} void *malloc(){return 0;}
 int usleep(){return 0;} int open(){return 0;} int ioctl(){return 0;} int close(){return 0;}
 int clock_gettime(){return 0;} void exit(){} long read(){return 0;} void *mmap(){return 0;}
-void *memset(){return 0;} void *calloc(){return 0;}
+void *memset(){return 0;} void *calloc(){return 0;} long long lseek64(){return 0;}
 S
 echo 'void *dlopen(){return 0;} void *dlsym(){return 0;} const char *dlerror(){return 0;}' > stubs/libdl.c
 for l in libc libdl; do
@@ -30,7 +30,7 @@ done
 # libbinder). Compiled with clang++ but freestanding: no exceptions, no RTTI, no libstdc++
 # (the only class, sp, has a trivial destructor and needs no C++ runtime). Linked the same
 # way as gltest; at run time /system/bin/linker binds the stub symbols to the real libraries.
-for p in glsf marginsf; do
+for p in glsf marginsf marginplay; do
   clang++ $T -Wall -fno-exceptions -fno-rtti -nostdlib++ -fno-threadsafe-statics -c $p.cpp -o $p.o
   ld.lld -m elf_i386 -o $p --dynamic-linker=/system/bin/linker --hash-style=sysv \
     -z norelro --no-rosegment start.o $p.o stubs/libc.so stubs/libdl.so
@@ -39,3 +39,5 @@ done
 
 # margin-init carries marginsf inside itself (go:embed) and starts it when the GPU is on.
 cp marginsf ../margin-init/marginsf.bin
+# ...and marginplay, which plays films through Android's own media player (margin-init hwplay).
+cp marginplay ../margin-init/marginplay.bin

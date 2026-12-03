@@ -1188,6 +1188,25 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       SKILL.md §5.1 (fieldEcho, typingQuiet, suggestion strip). Tests: youtube_api_test.go.
       **Not yet run on the tablet** (no YouTube/Apple access from the build session); if YouTube
       still fails, Clipboard "YouTube: why it doesn't load".
+- [ ] **Films the Android way: first test (2026-12-03; user: "under Android I watched 1080p 60 fps;
+      use the same way Android does").** Android decoded on the Z2580's video hardware (OMX in
+      mediaserver) and posted frames to a SurfaceFlinger layer the display hardware scales; Margin
+      decodes on the processor (ffmpeg) and copies ~9 MB a frame. Alpine has no driver for this
+      PowerVR video block (VA-API intel drivers, mesa, mpv, VLC don't apply). New helper
+      os/margin-gl/marginplay.cpp (built by build.sh like marginsf, freestanding, mangled names via
+      dlsym; embedded as marginplay.bin): its own layer at z 0x40000002 over Margin's, sized to the
+      film's shape; android::MediaPlayer from libmedia (constructor, incStrong on its RefBase
+      found by scanning for the weakref_impl whose mBase points back, since RefBase is a virtual
+      base), setDataSource(fd) (an http address would hang: mediaserver checks INTERNET permission
+      through system_server's "permission" service, which isn't running: checkPermission waits
+      forever), setVideoSurfaceTexture, prepare (needs the binder thread pool), start; prints
+      position every 0.5 s. `margin-init hwplay <file> [secs]` (hwplay_linux.go): needs
+      SurfaceFlinger already running (GPU drawing on), starts mediaserver (setprop ctl.start
+      media) and stops it after, Android env borrowed from condor-init's /proc environ, chroot
+      /proc/1/root, helper killed secs+40 s later whatever happens. Clipboard "Video chip: play a
+      1080p test film the Android way" (+ logcat). **Not run on the tablet yet.** If it plays,
+      next: the torrent stream (fd of the cache file, or a fake "permission" service so http
+      works), controls over the layer, and Playbox using it.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

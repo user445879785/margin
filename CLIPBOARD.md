@@ -24,6 +24,19 @@ echo "--- init.log"; grep -i -E "youtube|yt-dlp|podcasts" /proc/1/root/data/cond
 /proc/1/root/data/condor/condor-init soma-check food
 ```
 
+## Video chip: play a 1080p test film the Android way
+```send
+cd /root
+[ -s bbb1080.mp4 ] || curl -L -s -m 120 -o bbb1080.mp4 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_10MB.mp4
+F=/root/bbb1080.mp4
+[ -s $F ] || F=$(ls /proc/1/root/data/media/0/Movies/*.mp4 2>/dev/null | head -1)
+ls -l $F
+/proc/1/root/data/condor/condor-init hwplay $F 15
+echo "--- Android's log"
+chroot /proc/1/root /system/bin/logcat -d -v brief -t 120 2>&1 | grep -i -E "marginplay|MediaPlayer|AwesomePlayer|OMX|stagefright|Audio|SurfaceFlinger|va|error|fail|denied" | tail -60
+ls -lt /proc/1/root/data/tombstones 2>&1 | head -3
+```
+
 ## Video chip: what Android has for it
 ```send
 S=/proc/1/root/system
