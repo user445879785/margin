@@ -43,11 +43,11 @@ func loadingFonts() *loadFonts {
 	return loadFace
 }
 
-// The spinner (2026-12-03, user: "the spin wheel is slow, it's not rolling fast, the text
-// isn't updating"): 8 spokes as on today's iPhone, fading behind the lit one, turning smoothly
-// (60 positions a turn, one turn every spinTurn) instead of stepping a spoke at a time. Each
-// position is drawn once and kept (spinSprite), so a frame is a copy of the spinner's square
-// and its rows, at the panel's pace.
+// The spinner (2026-12-03, user: "I just want the spokes to light up, not for it to spin"): 8
+// spokes standing still, as on today's iPhone; the light runs round them, the lit spoke white
+// and the ones behind it fading. The light moves smoothly (60 positions a round, once round
+// every spinTurn) instead of a spoke at a time. Each position is drawn once and kept
+// (spinSprite), so a frame is a copy of the spinner's square and its rows, at the panel's pace.
 const (
 	spinSpokes    = 8
 	spinPositions = 60
@@ -86,15 +86,20 @@ func spinSprite(pos, n int, halo bool) *image.RGBA {
 	return img
 }
 
-// ovSpinner draws the iOS activity indicator centred on (cx, cy), outer radius r, turned by
-// turn (0..1 of a full turn): 8 rounded spokes, the lit one white and the ones behind it
-// fading (iOS: about 1 down to 0.3). halo draws a soft dark edge first, for use over a picture.
+// ovSpinner draws the iOS activity indicator centred on (cx, cy), outer radius r, with the
+// light turn (0..1) of the way round: 8 rounded spokes that don't move, each as bright as the
+// light is close to it (iOS: the lit one 1, fading to about 0.3 behind it). halo draws a soft
+// dark edge first, for use over a picture.
 func ovSpinner(img *image.RGBA, cx, cy, r, turn float64, halo bool) {
 	inner, width := r*0.42, r*0.26
-	head := turn*2*math.Pi - math.Pi/2
-	for k := spinSpokes - 1; k >= 0; k-- { // the faintest first
-		a := 1 - 0.72*float64(k)/float64(spinSpokes-1)
-		ang := head - float64(k)*2*math.Pi/spinSpokes // behind the lit one (it turns clockwise)
+	head := turn * spinSpokes // where the light is, in spokes from the top, clockwise
+	for i := 0; i < spinSpokes; i++ {
+		behind := math.Mod(head-float64(i)+spinSpokes, spinSpokes) // how far the light has passed it
+		a := 1 - 0.72*math.Min(behind/float64(spinSpokes-1), 1)
+		if behind > spinSpokes-1 { // the light arriving: from faint to lit
+			a = 0.28 + 0.72*(behind-float64(spinSpokes-1))
+		}
+		ang := float64(i)*2*math.Pi/spinSpokes - math.Pi/2
 		ca, sa := math.Cos(ang), math.Sin(ang)
 		x0, y0 := cx+inner*ca, cy+inner*sa
 		x1, y1 := cx+(r-width/2)*ca, cy+(r-width/2)*sa

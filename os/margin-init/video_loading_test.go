@@ -63,7 +63,8 @@ func TestVideoLoadingScreen(t *testing.T) {
 	c.vid = nil
 }
 
-// The spinner turns smoothly: a new position every 1/60 of its turn, round once per spinTurn.
+// The spinner's light goes round smoothly (a new position every 1/60 of a round, once round
+// per spinTurn) over spokes that stand still.
 func TestSpinnerTurns(t *testing.T) {
 	base := time.UnixMilli(1_000_000_000_000)
 	base = base.Add(-time.Duration(base.UnixMilli()%spinTurn.Milliseconds()) * time.Millisecond)
@@ -83,6 +84,12 @@ func TestSpinnerTurns(t *testing.T) {
 	}
 	if spinSprite(0, 84, false) != a {
 		t.Fatal("the spinner's positions aren't kept")
+	}
+	// The spokes stand still: only how bright each one is changes.
+	for i := 3; i < len(a.Pix); i += 4 {
+		if (a.Pix[i] == 0) != (b.Pix[i] == 0) {
+			t.Fatalf("a spoke moved (pixel %d)", i/4)
+		}
 	}
 }
 

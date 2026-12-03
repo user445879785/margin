@@ -97,6 +97,7 @@ type videoPlayer struct {
 	pos       float64 // the time of the frame on screen
 	speed     float64
 	light     bool // half resolution, pixel-doubled
+	halfRate  bool // half the frame rate (still behind at half size)
 	frame     []byte
 	fw, fh    int
 	fhalf     bool
@@ -548,6 +549,9 @@ func startRun(ctx context.Context, url, audioURL string, p *videoProbe, base, sp
 	out, err := vcmd.StdoutPipe()
 	if err != nil {
 		return nil, err
+	}
+	if f, ok := out.(*os.File); ok {
+		setPipeSize(f, 1<<20) // a frame in a few reads, not 128 (the default pipe holds 64 KB)
 	}
 	stderr, _ := vcmd.StderrPipe()
 	if err := vcmd.Start(); err != nil {
@@ -1028,7 +1032,9 @@ func (c *console) openVideo(req videoReq) {
 	}
 	cfg := pbSettingsNow()
 	ctx, cancel := context.WithCancel(context.Background())
-	v := &videoPlayer{req: req, state: "starting", speed: 1, light: cfg.Light, ctx: ctx, cancel: cancel, scrub: -1, pos: req.start, loadAt: time.Now()}
+	// Half size, doubled on the screen, unless Sharp picture is on (2026-12-03: films at full
+	// size played at ~5 frames a second; making and moving 8 MB a frame is too much for the Atom).
+	v := &videoPlayer{req: req, state: "starting", speed: 1, light: !cfg.Sharp, ctx: ctx, cancel: cancel, scrub: -1, pos: req.start, loadAt: time.Now()}
 	if req.speed > 0 {
 		v.speed = req.speed
 	}
@@ -1296,7 +1302,14 @@ func (c *console) videoStart(t float64, keepPaused bool) {
 		tw, th = tw/2, th/2
 	}
 	fw, fh := fitFrame(v.probe, tw, th)
-	run, err := startRun(v.ctx, v.url, v.audioURL, v.probe, t, v.speed, fw, fh, v.light, pbSettingsNow().Volume)
+	p := v.probe
+	if v.halfRate {
+		hp := *p
+		hp.rateVal = p.rateVal / 2
+		hp.rate = strconv.FormatFloat(hp.rateVal, 'f', 4, 64)
+		p = &hp
+	}
+	run, err := startRun(v.ctx, v.url, v.audioURL, p, t, v.speed, fw, fh, v.light, pbSettingsNow().Volume)
 	if err != nil {
 		v.state, v.msg = "failed", err.Error()
 		c.videoRedraw()
@@ -1415,7 +1428,7 @@ func (c *console) videoFrames(v *videoPlayer, run *videoRun) {
 // videoKeepUp watches how many frames are skipped: if more than a third over ten seconds,
 // the picture goes lighter (half the resolution), at the same time. Caller holds drawMu.
 func (c *console) videoKeepUp(v *videoPlayer) {
-	if v.light || v.state != "playing" || v.run == nil {
+	if v.halfRate || v.state != "playing" || v.run == nil {
 		return
 	}
 	if v.keepSince.IsZero() {
@@ -1441,10 +1454,19 @@ func (c *console) videoKeepUp(v *videoPlayer) {
 			return
 		}
 	}
-	if n >= 3 && v.drops*3 > n {
+	if n >= 3 && v.drops*3 > n && !v.light {
 		log.Printf("playbox: %d of %d frames late: lighter picture", v.drops, n)
 		v.light = true
 		c.toastVideo("Lighter picture, to keep up")
+		c.videoStart(v.pos, false)
+		return
+	}
+	if n >= 3 && v.drops*3 > n && v.probe != nil && v.probe.rateVal > 15 {
+		// Half size and still behind: half the frames, each one shown on time, rather than
+		// a few at random.
+		log.Printf("playbox: %d of %d frames late at half size: half the frame rate", v.drops, n)
+		v.halfRate = true
+		c.toastVideo("Fewer frames, to keep up")
 		c.videoStart(v.pos, false)
 		return
 	}
@@ -2292,8 +2314,32 @@ func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 	ox, oy := (W-fw*scale)/2, (H-fh*scale)/2
 	rowBuf := make([]uint32, W)
 	for y := y0; y < y1; y++ {
-		clear(rowBuf)
 		fy := y - oy
+		if !flip { // straight into the screen's row, no copy in between (every frame: keep it lean)
+			row := dst[y*ds : y*ds+W]
+			switch {
+			case src == nil || fy < 0 || fy >= fh*scale:
+				clear(row)
+			case scale == 2 && fy%2 == 1 && y > y0: // a doubled picture: the same as the row above
+				clear(row[:ox])
+				copy(row[ox:], dst[(y-1)*ds+ox:(y-1)*ds+ox+2*fw])
+				clear(row[ox+2*fw:])
+			default:
+				line := src[(fy/scale)*fw : (fy/scale+1)*fw]
+				clear(row[:ox])
+				if scale == 1 {
+					copy(row[ox:], line)
+				} else {
+					out := row[ox : ox+2*len(line)]
+					for i, px := range line {
+						out[2*i], out[2*i+1] = px, px
+					}
+				}
+				clear(row[ox+fw*scale:])
+			}
+			continue
+		}
+		clear(rowBuf)
 		if src != nil && fy >= 0 && fy < fh*scale {
 			line := src[(fy/scale)*fw : (fy/scale+1)*fw]
 			if scale == 1 {
@@ -2304,15 +2350,9 @@ func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 				}
 			}
 		}
-		ny := y
-		if flip {
-			ny = H - 1 - y
-			row := dst[ny*ds : ny*ds+W]
-			for i, px := range rowBuf {
-				row[W-1-i] = px
-			}
-		} else {
-			copy(dst[ny*ds:ny*ds+W], rowBuf)
+		row := dst[(H-1-y)*ds : (H-1-y)*ds+W]
+		for i, px := range rowBuf {
+			row[W-1-i] = px
 		}
 	}
 	// The overlay.

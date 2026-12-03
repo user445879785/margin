@@ -1136,7 +1136,17 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       (6) Logs for what's still unknown: "playbox: picture ... (decoded N, ...) ... ffmpeg busy N%,
       download ..." every 10 s (CPU-bound vs download-bound), "touch: pressed look shown N after
       the touch", "touch: tap on X took N". Clipboard "Playbox: slow picture, sound, slow taps".
-      Not fixed yet: the 3 fps (wait for that log) and slow button presses (same).
+      Not fixed yet: slow button presses (wait for that log).
+      **Same day, second round (user: "I just want the spokes to light up, not spin"; film still ~5
+      fps, "a player issue"):** the spinner's spokes stand still again and the light runs round them
+      smoothly (each spoke's brightness from the light's continuous position; 60 kept positions).
+      Player: films play at half size, doubled on the screen, by default (videoPlayer.light =
+      !Sharp; Playbox > Settings > "Sharp picture (slower)", pbSettings.Sharp; the old lightPicture
+      field is no longer read); still behind at half size → half the frame rate (v.halfRate, toast
+      "Fewer frames, to keep up"); ffmpeg's picture pipe is 1 MB (was 64 KB: 128 reads a frame);
+      videoRecomposeRows writes film rows straight into the screen and copies a doubled row from
+      the one above (TestVideoFrameStraightIntoRows checks it against the flipped path). The GPU
+      could stretch the picture instead (no 9 MB write a frame): not done, needs the tablet.
       TestWeekCalendarEndless fails on main too (date-dependent, wk:plannav:0 missing).
       **Not yet verified on the tablet.**
 - [x] **YouTube + Podcasts in Playbox, Dynamic Island** (2026-12-03, youtube_data.go, youtube.go,

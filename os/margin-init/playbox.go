@@ -104,7 +104,8 @@ func (d *pbDetail) info() metaItem {
 type pbSettings struct {
 	PosterCols  int    `json:"posterColumns"`
 	NoGestures  bool   `json:"noVerticalGestures,omitempty"`
-	Light       bool   `json:"lightPicture,omitempty"` // half the resolution: smoother on this processor
+	Light       bool   `json:"lightPicture,omitempty"` // (before 2026-12-03: half the resolution, now the default)
+	Sharp       bool   `json:"sharpPicture,omitempty"` // the whole resolution: sharper, slower on this processor
 	SubLang     string `json:"subtitleLanguage,omitempty"`
 	Flip        bool   `json:"flipPicture,omitempty"` // the picture turned the other way up
 	Volume      int    `json:"volume"`                // percent, 0 to 150
@@ -1709,8 +1710,8 @@ func (c *console) pbSettingsPage() *page {
 	apText(img, f.body, rows[0].Min.X+30, rows[0].Min.Y+68, apLabel, "Brightness / volume swipe")
 	sw := iosSwitch(img, rows[0].Max.X-24, (rows[0].Min.Y+rows[0].Max.Y)/2, !cfg.NoGestures, apDark)
 	p.buttons = append(p.buttons, button{"pb:gestures", sw.Inset(-14)})
-	apText(img, f.body, rows[1].Min.X+30, rows[1].Min.Y+68, apLabel, "Lighter picture (smoother)")
-	sw = iosSwitch(img, rows[1].Max.X-24, (rows[1].Min.Y+rows[1].Max.Y)/2, cfg.Light, apDark)
+	apText(img, f.body, rows[1].Min.X+30, rows[1].Min.Y+68, apLabel, "Sharp picture (slower)")
+	sw = iosSwitch(img, rows[1].Max.X-24, (rows[1].Min.Y+rows[1].Max.Y)/2, cfg.Sharp, apDark)
 	p.buttons = append(p.buttons, button{"pb:light", sw.Inset(-14)})
 	apText(img, f.body, rows[2].Min.X+30, rows[2].Min.Y+68, apLabel, "Turn the picture upside down")
 	sw = iosSwitch(img, rows[2].Max.X-24, (rows[2].Min.Y+rows[2].Max.Y)/2, cfg.Flip, apDark)
@@ -2039,7 +2040,7 @@ func (c *console) playboxTap(id string) bool {
 		cfg.save()
 	case id == "pb:light":
 		cfg := pbSettingsNow()
-		cfg.Light = !cfg.Light
+		cfg.Sharp = !cfg.Sharp
 		cfg.save()
 	case id == "pb:flip":
 		cfg := pbSettingsNow()

@@ -57,3 +57,41 @@ func TestVideoOverlayKept(t *testing.T) {
 		t.Fatalf("overlay drawn %d times, want 4 (start, forced, new second, controls hidden)", v.ovBuilds)
 	}
 }
+
+// A film frame (full size or doubled) goes straight into the screen's rows: the same picture
+// as the turned-over path draws, mirrored.
+func TestVideoFrameStraightIntoRows(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.mode, c.screenOn = modeVideo, true
+	W, H, ds := c.s.fbW, c.s.fbH, c.s.stride/4
+	for _, half := range []bool{false, true} {
+		fw, fh := 1600, 900
+		if half {
+			fw, fh = 800, 450
+		}
+		frame := make([]byte, fw*fh*4)
+		for i := range frame {
+			frame[i] = byte(i*7 + i/4099)
+		}
+		c.vid = &videoPlayer{req: videoReq{title: "Buddy"}, state: "playing", speed: 1, ctx: ctx, cancel: cancel, scrub: -1,
+			frame: frame, fw: fw, fh: fh, fhalf: half, probe: &videoProbe{duration: 100, w: 1600, h: 900, rateVal: 24}}
+		c.videoRecompose(0, H, nil)
+		straight := words(append([]byte(nil), c.s.buf...))
+		pbSettingsNow().Flip = true
+		c.videoRecompose(0, H, nil)
+		pbSettingsNow().Flip = false
+		flipped := words(c.s.buf)
+		for y := 0; y < H; y++ {
+			for x := 0; x < W; x++ {
+				if straight[y*ds+x] != flipped[(H-1-y)*ds+W-1-x] {
+					t.Fatalf("half %v: pixel %d,%d differs from the mirrored path", half, x, y)
+				}
+			}
+		}
+	}
+	c.vid = nil
+}
