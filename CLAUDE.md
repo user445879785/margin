@@ -1237,7 +1237,9 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       clone margin-results, commit `bridge/inbox/NNNN-slug.md` on the session's branch, push,
       then `git fetch` that branch until `bridge/outbox/NNNN-slug.md` appears.
       Orders are run with bash as root on the tablet: the repo must stay private.
-      Test: bridge_linux_test.go (fake GitHub + fake Claude Code). **Not yet run on the tablet.**
+      Test: bridge_linux_test.go (fake GitHub + fake Claude Code). **Verified on the tablet
+      2026-12-03**: order 0001 answered in 25 s (5 turns) by Opus 4.7 (--model opus works with the
+      account). It dies when `update` restarts Margin (it runs in the Shell tab).
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
