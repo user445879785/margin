@@ -37,9 +37,9 @@ The user can't type long commands or paste on the tablet.
   private repo `user445879785/margin-results` (`results/<date>/<time>-<title>.md`). When the
   user says they ran it, attach that repo (read) and read the newest files; don't ask for photos.
 - Every fence needs a title line the tablet sees (TestClipboard checks it).
-- **Directing the tablet's own Claude Code** (2026-12-03): when the user runs `margin-bridge`, put
-  orders in margin-results `bridge/inbox/NNNN-slug.md` and read the answers from
-  `bridge/outbox/` (CLAUDE.md "Claude bridge"). Each order: one clear task, exact files and
+- **Directing the tablet's own Claude Code** (2026-12-03): when the user runs `margin-bridge`, push
+  orders to margin-results `bridge/inbox/NNNN-slug.md` on your own branch and fetch the answers
+  from `bridge/outbox/` on that branch (CLAUDE.md "Claude bridge"). Each order: one clear task, exact files and
   commands, what to report back. It runs Opus 4.7 (account) on a slow 32-bit tablet: builds take
   minutes, so ask for one build per order.
 

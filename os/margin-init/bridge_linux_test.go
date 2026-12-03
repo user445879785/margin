@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,20 +19,35 @@ import (
 // `claude -p --output-format stream-json` prints: an order goes in, its answer comes back.
 func TestBridgeRunsOrders(t *testing.T) {
 	var mu sync.Mutex
-	files := map[string]string{
-		"bridge/inbox/0002-second.md": "/model sonnet\nSay hi again.",
-		"bridge/inbox/0001-first.md":  "/new\nList the Go files.",
-		"bridge/inbox/notes.txt":      "not an order",
+	// branch → path → content
+	files := map[string]map[string]string{
+		"main":       {"bridge/inbox/0002-second.md": "/model sonnet\nSay hi again.", "bridge/inbox/notes.txt": "not an order"},
+		"claude/abc": {"bridge/inbox/0001-first.md": "/new\nList the Go files."},
+		"other":      {"bridge/inbox/0000-ignored.md": "never run: not main nor claude/"},
 	}
+	heads := map[string]int{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
+		if r.URL.Path == "/repos/me/results" {
+			io.WriteString(w, `{"default_branch":"main"}`)
+			return
+		}
+		if r.URL.Path == "/repos/me/results/branches" {
+			var list []map[string]any
+			for b := range files {
+				list = append(list, map[string]any{"name": b, "commit": map[string]string{"sha": fmt.Sprint(b, heads[b])}})
+			}
+			json.NewEncoder(w).Encode(list)
+			return
+		}
 		p := strings.TrimPrefix(r.URL.Path, "/repos/me/results/contents/")
 		switch r.Method {
 		case "GET":
+			fs := files[r.URL.Query().Get("ref")]
 			if p == "bridge/inbox" {
 				var list []map[string]string
-				for k := range files {
+				for k := range fs {
 					if strings.HasPrefix(k, "bridge/inbox/") {
 						list = append(list, map[string]string{"name": filepath.Base(k), "type": "file"})
 					}
@@ -39,7 +55,7 @@ func TestBridgeRunsOrders(t *testing.T) {
 				json.NewEncoder(w).Encode(list)
 				return
 			}
-			c, ok := files[p]
+			c, ok := fs[p]
 			if !ok {
 				w.WriteHeader(404)
 				io.WriteString(w, `{"message":"Not Found"}`)
@@ -47,10 +63,11 @@ func TestBridgeRunsOrders(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]string{"content": base64.StdEncoding.EncodeToString([]byte(c)), "encoding": "base64", "sha": "abc"})
 		case "PUT":
-			var body struct{ Content string }
+			var body struct{ Content, Branch string }
 			json.NewDecoder(r.Body).Decode(&body)
 			b, _ := base64.StdEncoding.DecodeString(body.Content)
-			files[p] = string(b)
+			files[body.Branch][p] = string(b)
+			heads[body.Branch]++
 			io.WriteString(w, `{}`)
 		}
 	}))
@@ -83,22 +100,24 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Two Go fil
 
 	l := githubLink{Token: "tok", Results: "me/results"}
 	ctx := context.Background()
-	names, err := bridgeList(ctx, l)
-	if err != nil || strings.Join(names, ",") != "0001-first.md,0002-second.md" {
-		t.Fatalf("inbox %v %v", names, err)
+	b := &bridgeBox{l: l, heads: map[string]string{}}
+	refs, err := b.list(ctx)
+	if err != nil || len(refs) != 2 || refs[0] != (bridgeRef{"claude/abc", "0001-first.md"}) || refs[1] != (bridgeRef{"main", "0002-second.md"}) {
+		t.Fatalf("inbox %v %v", refs, err)
 	}
+	b.seen()
 	st := loadBridgeState()
-	for _, n := range names {
-		text, err := bridgeRead(ctx, l, n)
+	for _, r := range refs {
+		text, err := b.read(ctx, r)
 		if err != nil {
 			t.Fatal(err)
 		}
-		st.Done[n] = true
-		bridgeRun(ctx, l, st, n, text)
+		st.Done[r.key()] = true
+		bridgeRun(ctx, b, st, r, text)
 	}
 	mu.Lock()
-	ans := files["bridge/outbox/0001-first.md"]
-	ans2 := files["bridge/outbox/0002-second.md"]
+	ans := files["claude/abc"]["bridge/outbox/0001-first.md"]
+	ans2 := files["main"]["bridge/outbox/0002-second.md"]
 	mu.Unlock()
 	for _, want := range []string{"# Answer to 0001-first.md", "done on the tablet", "2 turns", "model opus",
 		"Two Go files: main.go, bridge.go.", "● Bash ls *.go", "main.go", "a stray line"} {
@@ -108,6 +127,14 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Two Go fil
 	}
 	if !strings.Contains(ans2, "model sonnet") {
 		t.Errorf("second answer:\n%s", ans2)
+	}
+	// The answers moved both branches: they're listed again, but hold nothing new.
+	if refs, err := b.list(ctx); err != nil || len(refs) != 2 {
+		t.Errorf("relisted %v %v", refs, err)
+	}
+	b.seen()
+	if refs, err := b.list(ctx); err != nil || len(refs) != 0 {
+		t.Errorf("branches that didn't move were listed again: %v %v", refs, err)
 	}
 	args, _ := os.ReadFile(home + "/args")
 	lines := strings.Split(strings.TrimSpace(string(args)), "\n")
@@ -120,7 +147,7 @@ echo '{"type":"result","subtype":"success","is_error":false,"result":"Two Go fil
 		t.Errorf("last prompt %q", p)
 	}
 	st2 := loadBridgeState()
-	if st2.Session != "s-1" || st2.Model != "sonnet" || len(st2.Unsent) != 0 || !st2.Done["0002-second.md"] {
+	if st2.Session != "s-1" || st2.Model != "sonnet" || len(st2.Unsent) != 0 || !st2.Done["main:0002-second.md"] {
 		t.Errorf("state %+v", st2)
 	}
 }

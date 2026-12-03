@@ -6,6 +6,9 @@ package main
 //	bridge/inbox/<name>.md   an order, written by the AI in the cloud (or the user)
 //	bridge/outbox/<name>.md  the answer: what Claude Code did and said, written by the tablet
 //
+// on the repo's default branch or any claude/ branch (a cloud session may only push to its own
+// branch); the answer goes to the branch its order came from.
+//
 // The bridge looks at the inbox every few seconds, gives each new order to Claude Code
 // (`claude -p`, the account sign-in of the Claude tab, one conversation that goes on from order
 // to order), shows everything on the screen as it happens, and sends the answer back. Ctrl-C
@@ -22,6 +25,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -46,7 +50,7 @@ type bridgeState struct {
 	Done    map[string]bool `json:"done"`
 	Session string          `json:"session,omitempty"`
 	Model   string          `json:"model,omitempty"`
-	Unsent  []string        `json:"unsent,omitempty"` // answers written here but not yet on GitHub
+	Unsent  []bridgeRef     `json:"unsent,omitempty"` // answers written here but not yet on GitHub
 }
 
 func bridgeHome() string {
@@ -98,47 +102,52 @@ func runBridge(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	st := loadBridgeState()
-	fmt.Printf("%sMargin bridge%s: orders from %s/%s, answers to %s.\n", bBold, bOff, l.Results, bridgeInbox, bridgeOutbox)
+	fmt.Printf("%sMargin bridge%s: orders from %s (%s, on the main branch or a claude/ branch), answers to %s.\n",
+		bBold, bOff, l.Results, bridgeInbox, bridgeOutbox)
 	fmt.Printf("%sClaude Code runs them here (model %s). Ctrl-C stops the bridge.%s\n\n", bGrey, st.Model, bOff)
+	b := &bridgeBox{l: l, heads: map[string]string{}}
 	if len(args) > 0 && args[0] == "--skip-old" {
 		// Orders already in the inbox are taken as done: only new ones run.
-		if names, err := bridgeList(ctx, l); err == nil {
-			for _, n := range names {
-				st.Done[n] = true
+		if refs, err := b.list(ctx); err == nil {
+			for _, r := range refs {
+				st.Done[r.key()] = true
 			}
+			b.seen()
 			st.save()
 		}
 	}
 	waiting := false
 	for ctx.Err() == nil {
-		bridgeSendUnsent(ctx, l, st)
-		names, err := bridgeList(ctx, l)
-		if err != nil {
-			if ctx.Err() == nil {
-				fmt.Printf("%s(GitHub: %v; trying again)%s\n", bGrey, err, bOff)
-			}
+		b.sendUnsent(ctx, st)
+		refs, err := b.list(ctx)
+		if err != nil && ctx.Err() == nil {
+			fmt.Printf("%s(GitHub: %v; trying again)%s\n", bGrey, err, bOff)
 		}
-		ran := false
-		for _, name := range names {
-			if st.Done[name] || ctx.Err() != nil {
+		ran, failed := false, false
+		for _, r := range refs {
+			if st.Done[r.key()] || ctx.Err() != nil {
 				continue
 			}
-			text, err := bridgeRead(ctx, l, name)
+			text, err := b.read(ctx, r)
 			if err != nil {
-				fmt.Printf("%s(couldn't read %s: %v)%s\n", bGrey, name, err, bOff)
+				fmt.Printf("%s(couldn't read %s: %v)%s\n", bGrey, r.Name, err, bOff)
+				failed = true
 				continue
 			}
 			// Taken as done before it runs: an order is never run twice, even if the tablet
 			// stops halfway through.
-			st.Done[name] = true
+			st.Done[r.key()] = true
 			st.save()
 			if strings.TrimSpace(firstLine(text)) == "/stop" {
-				bridgeAnswer(ctx, l, st, name, "# "+name+"\n\nThe bridge stopped (asked by /stop).\n")
+				b.answer(ctx, st, r, "# "+r.Name+"\n\nThe bridge stopped (asked by /stop).\n")
 				fmt.Println(bGrey + "Stopped by the order /stop." + bOff)
 				return 0
 			}
-			bridgeRun(ctx, l, st, name, text)
+			bridgeRun(ctx, b, st, r, text)
 			ran, waiting = true, false
+		}
+		if err == nil && !failed && ctx.Err() == nil {
+			b.seen() // branches that haven't moved since aren't listed again
 		}
 		if !ran && !waiting {
 			fmt.Printf("%sWaiting for orders…%s\n", bGrey, bOff)
@@ -160,73 +169,136 @@ func firstLine(s string) string {
 	return s
 }
 
-// bridgeList is the names of the orders in the inbox, oldest name first.
-func bridgeList(ctx context.Context, l githubLink) ([]string, error) {
-	c, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	var entries []struct {
-		Name string `json:"name"`
-		Type string `json:"type"`
-	}
-	gh := &ghClient{ctx: c, token: l.Token, base: githubAPI() + "/repos/" + l.Results}
-	if err := gh.call("GET", "/contents/"+bridgeInbox, nil, &entries); err != nil {
-		if strings.Contains(err.Error(), "404") {
-			return nil, nil // no order yet
-		}
-		return nil, err
-	}
-	var names []string
-	for _, e := range entries {
-		if e.Type == "file" && strings.HasSuffix(e.Name, ".md") {
-			names = append(names, e.Name)
-		}
-	}
-	sort.Strings(names)
-	return names, nil
+// bridgeRef is one order: its file name in the inbox of a branch.
+type bridgeRef struct {
+	Branch string `json:"branch"`
+	Name   string `json:"name"`
 }
 
-func bridgeRead(ctx context.Context, l githubLink, name string) (string, error) {
+func (r bridgeRef) key() string { return r.Branch + ":" + r.Name }
+
+// bridgeBox is the mailbox: the results repo's default branch and its claude/ branches (an AI
+// working in a cloud session may only push to its own branch, so its orders and their answers
+// live there).
+type bridgeBox struct {
+	l       githubLink
+	def     string            // the default branch
+	heads   map[string]string // branch → commit already looked at
+	pending map[string]string // branch → commit listed this round (heads once all is read)
+}
+
+func (b *bridgeBox) gh(ctx context.Context) *ghClient {
+	return &ghClient{ctx: ctx, token: b.l.Token, base: githubAPI() + "/repos/" + b.l.Results}
+}
+
+// list is every order in the inboxes of branches that moved, sorted by name.
+func (b *bridgeBox) list(ctx context.Context) ([]bridgeRef, error) {
+	c, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	gh := b.gh(c)
+	if b.def == "" {
+		var info struct {
+			Default string `json:"default_branch"`
+		}
+		if err := gh.call("GET", "", nil, &info); err != nil {
+			return nil, err
+		}
+		b.def = info.Default
+	}
+	var branches []struct {
+		Name   string `json:"name"`
+		Commit struct {
+			Sha string `json:"sha"`
+		} `json:"commit"`
+	}
+	if err := gh.call("GET", "/branches?per_page=100", nil, &branches); err != nil {
+		return nil, err
+	}
+	b.pending = map[string]string{}
+	var refs []bridgeRef
+	for _, br := range branches {
+		if br.Name != b.def && !strings.HasPrefix(br.Name, "claude/") {
+			continue
+		}
+		if b.heads[br.Name] == br.Commit.Sha {
+			continue
+		}
+		var entries []struct {
+			Name string `json:"name"`
+			Type string `json:"type"`
+		}
+		err := gh.call("GET", "/contents/"+bridgeInbox+"?ref="+url.QueryEscape(br.Name), nil, &entries)
+		if err != nil && !strings.Contains(err.Error(), "404") {
+			return refs, err
+		}
+		b.pending[br.Name] = br.Commit.Sha
+		for _, e := range entries {
+			if e.Type == "file" && strings.HasSuffix(e.Name, ".md") {
+				refs = append(refs, bridgeRef{br.Name, e.Name})
+			}
+		}
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Name != refs[j].Name {
+			return refs[i].Name < refs[j].Name
+		}
+		return refs[i].Branch < refs[j].Branch
+	})
+	return refs, nil
+}
+
+// seen notes the branches listed as looked at.
+func (b *bridgeBox) seen() {
+	for k, v := range b.pending {
+		b.heads[k] = v
+	}
+	b.pending = nil
+}
+
+func (b *bridgeBox) read(ctx context.Context, r bridgeRef) (string, error) {
 	c, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var f struct {
 		Content  string `json:"content"`
 		Encoding string `json:"encoding"`
 	}
-	gh := &ghClient{ctx: c, token: l.Token, base: githubAPI() + "/repos/" + l.Results}
-	if err := gh.call("GET", "/contents/"+bridgeInbox+"/"+name, nil, &f); err != nil {
+	if err := b.gh(c).call("GET", "/contents/"+bridgeInbox+"/"+r.Name+"?ref="+url.QueryEscape(r.Branch), nil, &f); err != nil {
 		return "", err
 	}
 	if f.Encoding != "base64" {
 		return f.Content, nil
 	}
-	b, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
-	return string(b), err
+	d, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(f.Content, "\n", ""))
+	return string(d), err
 }
 
-// bridgeAnswer keeps the answer on the tablet and sends it; one that can't be sent now goes
-// later (bridgeSendUnsent).
-func bridgeAnswer(ctx context.Context, l githubLink, st *bridgeState, name, text string) {
-	dir := filepath.Join(bridgeHome(), "outbox")
-	os.MkdirAll(dir, 0o700)
-	os.WriteFile(filepath.Join(dir, name), []byte(text), 0o600)
-	st.Unsent = append(st.Unsent, name)
+func bridgeLocal(r bridgeRef) string {
+	return filepath.Join(bridgeHome(), "outbox", strings.NewReplacer("/", "_", ":", "_").Replace(r.key()))
+}
+
+// answer keeps the answer on the tablet and sends it, to the branch the order came from; one
+// that can't be sent now goes later (sendUnsent).
+func (b *bridgeBox) answer(ctx context.Context, st *bridgeState, r bridgeRef, text string) {
+	os.MkdirAll(filepath.Dir(bridgeLocal(r)), 0o700)
+	os.WriteFile(bridgeLocal(r), []byte(text), 0o600)
+	st.Unsent = append(st.Unsent, r)
 	st.save()
-	bridgeSendUnsent(ctx, l, st)
+	b.sendUnsent(ctx, st)
 }
 
-func bridgeSendUnsent(ctx context.Context, l githubLink, st *bridgeState) {
-	var left []string
-	for _, name := range st.Unsent {
-		b, err := os.ReadFile(filepath.Join(bridgeHome(), "outbox", name))
+func (b *bridgeBox) sendUnsent(ctx context.Context, st *bridgeState) {
+	var left []bridgeRef
+	for _, r := range st.Unsent {
+		d, err := os.ReadFile(bridgeLocal(r))
 		if err != nil {
 			continue
 		}
-		if err := bridgePut(ctx, l, bridgeOutbox+"/"+name, b); err != nil {
-			fmt.Printf("%s(the answer to %s will be sent later: %v)%s\n", bGrey, name, err, bOff)
-			left = append(left, name)
+		if err := b.put(ctx, r.Branch, bridgeOutbox+"/"+r.Name, d); err != nil {
+			fmt.Printf("%s(the answer to %s will be sent later: %v)%s\n", bGrey, r.Name, err, bOff)
+			left = append(left, r)
 			continue
 		}
-		fmt.Printf("%s✓ Answer sent (%s/%s/%s).%s\n", bGreen, l.Results, bridgeOutbox, name, bOff)
+		fmt.Printf("%s✓ Answer sent (%s, %s/%s).%s\n", bGreen, r.Branch, bridgeOutbox, r.Name, bOff)
 	}
 	if len(left) != len(st.Unsent) {
 		st.Unsent = left
@@ -234,19 +306,20 @@ func bridgeSendUnsent(ctx context.Context, l githubLink, st *bridgeState) {
 	}
 }
 
-// bridgePut creates or replaces a file in the results repo.
-func bridgePut(ctx context.Context, l githubLink, path string, b []byte) error {
+// put creates or replaces a file on a branch of the results repo.
+func (b *bridgeBox) put(ctx context.Context, branch, path string, d []byte) error {
 	c, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	gh := &ghClient{ctx: c, token: l.Token, base: githubAPI() + "/repos/" + l.Results}
+	gh := b.gh(c)
 	body := map[string]string{
 		"message": "Bridge: " + filepath.Base(path),
-		"content": base64.StdEncoding.EncodeToString(b),
+		"content": base64.StdEncoding.EncodeToString(d),
+		"branch":  branch,
 	}
 	var have struct {
 		Sha string `json:"sha"`
 	}
-	if gh.call("GET", "/contents/"+path, nil, &have) == nil && have.Sha != "" {
+	if gh.call("GET", "/contents/"+path+"?ref="+url.QueryEscape(branch), nil, &have) == nil && have.Sha != "" {
 		body["sha"] = have.Sha
 	}
 	return gh.call("PUT", "/contents/"+path, body, nil)
@@ -290,7 +363,8 @@ Only run update, update --local or margin-publish when the order asks for it.`
 }
 
 // bridgeRun gives one order to Claude Code and sends back what happened.
-func bridgeRun(ctx context.Context, l githubLink, st *bridgeState, name, text string) {
+func bridgeRun(ctx context.Context, b *bridgeBox, st *bridgeState, r bridgeRef, text string) {
+	name := r.Name
 	started := time.Now()
 	prompt, notes := bridgeOrder(st, text)
 	st.save()
@@ -327,7 +401,7 @@ func bridgeRun(ctx context.Context, l githubLink, st *bridgeState, name, text st
 		name, status, time.Now().Format("2006-01-02 15:04:05"), took, turns, st.Model, st.Session)
 	fmt.Fprintf(&ans, "## Answer\n\n%s\n\n## What it did\n\n```\n%s\n```\n", strings.TrimSpace(result), strings.TrimRight(capMiddle(tr.String(), 600<<10), "\n"))
 	fmt.Printf("\n%s━━ %s in %s%s\n", bBold, status, took, bOff)
-	bridgeAnswer(context.Background(), l, st, name, ans.String())
+	b.answer(context.Background(), st, r, ans.String())
 }
 
 func capMiddle(s string, max int) string {

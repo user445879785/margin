@@ -1230,10 +1230,12 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       one conversation kept across orders: --session-id then --resume; first lines `/new`,
       `/model <name>`, or `/stop` alone ends the bridge), shown live on the tablet, and the answer
       (status, turns, final text, every tool call with its result) is written to
-      `bridge/outbox/<same name>.md` (kept in /root/.margin-bridge until sent). **How to direct it
-      from a cloud session:** write an order with `gh api -X PUT
-      repos/user445879785/margin-results/contents/bridge/inbox/NNNN-slug.md -f message=... -f
-      content=$(base64 -w0 file)`, then poll `contents/bridge/outbox/NNNN-slug.md` until it exists.
+      `bridge/outbox/<same name>.md` on the branch the order came from (kept in
+      /root/.margin-bridge until sent). Orders are read from the default branch and every
+      `claude/` branch (only branches that moved are listed again). **How to direct it from a
+      cloud session** (which can't write through GitHub's API, only `git push` its own branch):
+      clone margin-results, commit `bridge/inbox/NNNN-slug.md` on the session's branch, push,
+      then `git fetch` that branch until `bridge/outbox/NNNN-slug.md` appears.
       Orders are run with bash as root on the tablet: the repo must stay private.
       Test: bridge_linux_test.go (fake GitHub + fake Claude Code). **Not yet run on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
