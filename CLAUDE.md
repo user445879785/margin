@@ -1228,7 +1228,11 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       matched on the back pointer alone (counts printed), and a miss prints every word pointing
       at readable memory. **Order 0005 (2026-12-03, after update): it PLAYED: the user watched
       the 1080p test film on the tablet and called it "soooo smooth"** (details in margin-results
-      bridge/outbox/0005-update-then-video-test.md, branch claude/great-goodall-hxxwyk). The user
+      bridge/outbox/0005-update-then-video-test.md, branch claude/great-goodall-hxxwyk): RefBase at
+      +116 with strong 0x10000000 but weak 1 (the old check wanted weak 0: that was the miss),
+      prepared in 139 ms, 1920x1080 H.264 High@L4.2 decoded by OMX.Intel.VideoDecoder.AVC (tiled,
+      1920x1088 cropped), layer 1920x1080 at 0,60 in the panel's native landscape, 10 s played to
+      the end, no tombstone. Sound went through mediaserver/AudioFlinger, not Margin's aplay. The user
       wants Playbox to play films this way; another session works on Playbox. If it plays,
       next: the torrent stream (fd of the cache file, or a fake "permission" service so http
       works), controls over the layer, and Playbox using it.
