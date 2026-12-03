@@ -1208,6 +1208,20 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       1080p test film the Android way" (+ logcat). **Not run on the tablet yet.** If it plays,
       next: the torrent stream (fd of the cache file, or a fake "permission" service so http
       works), controls over the layer, and Playbox using it.
+- [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
+      `/login` runs the real Claude Code 2.1.112 (claude_code.go; the last plain-JS version, the
+      newer ones are 64-bit only) on Alpine's Node.js: it installed and ran on the tablet. The
+      sign-in link on the phone page was right (checked against the same version's output at 73
+      columns), yet the site said "invalid id" for the user; the link copied from a photo worked.
+      **Reading links/codes off a photo: in DejaVu Sans Mono a zero has a dot inside, a capital O
+      doesn't** (misreading O as 0 in code_challenge gave error 400 when the code was sent).
+      A code can be handed over through CLIPBOARD.md (remove it once used). **Opus 5.5 is
+      refused for this version**: the API answers 400 "claude_code_version_too_old: Claude Code
+      2.1.112 does not support this model; version 2.1.280 or newer is required", and versions
+      past 2.1.112 are 64-bit native programs only. So with the account the tab is limited to the
+      models 2.1.112 knows (Sonnet 4.6 default, Opus 4.7 via /model opus, not checked). Don't fake the version
+      (that would get around Anthropic's check). Opus 5.5 on the tablet = API key mode
+      (Margin's own client, claude.go).
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
