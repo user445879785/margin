@@ -1149,6 +1149,23 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       could stretch the picture instead (no 9 MB write a frame): not done, needs the tablet.
       TestWeekCalendarEndless fails on main too (date-dependent, wk:plannav:0 missing).
       **Not yet verified on the tablet.**
+- [x] **Playbox: spinner off the lock, peers that send nothing** (2026-12-03, user: "the spinner
+      is lagging"; "5 seeders showing but nothing downloads after 30 s"). Spinner: a step cost 0.2 ms
+      on the PC but the loading words were redrawn 4x a second under drawMu (3.4 ms PC, ~50 ms on the
+      Atom), freezing the light. Now the card is drawn off the lock only when its words change
+      (loadCard/renderLoadingCard, videoLoadingText) and swapped in redrawing only the rows that
+      differ (swapLoadingCard); the clock reuses its picture and the spinner's ink spans are kept
+      (no per-frame garbage); seeking over a picture refreshes its controls once a second.
+      init.log every 5 s while loading: "playbox: spinner N frames a second, slowest frame, longest
+      gap, card redrawn K times". Torrents: connected seeders must "unchoke" us before we may ask for
+      anything; a busy seeder can keep a new peer waiting (and the tablet can't be reached from
+      outside). peerTrack (playbox_peers.go) follows choke/unchoke and useful data through the
+      client's callbacks (Client.WriteStatus races inside the library: only used for the one-off
+      dump); the loading screen says "N sending" and "Connected, but no peer has let us download
+      yet"; after 30 s with nothing, the library's report goes to playbox/torrent-status.txt and a
+      line to init.log; after stallAfter (40 s) with nothing the next source is tried by itself
+      (probeOrNextSource/probeWatched; toast "Nothing came from that source: trying …"). Clipboard
+      "Playbox: spinner pace and peers that send nothing". **Not yet verified on the tablet.**
 - [x] **YouTube + Podcasts in Playbox, Dynamic Island** (2026-12-03, youtube_data.go, youtube.go,
       podcast_data.go, podcasts.go, listen.go; docs/MARGIN-BACKLOG.md batch 4). Playbox pills: Films ·
       YouTube · Podcasts · Library · Add-ons · Settings; the search pill searches the tab on show.

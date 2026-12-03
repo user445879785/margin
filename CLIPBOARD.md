@@ -13,6 +13,14 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 /proc/1/root/data/condor/condor-init soma-check food
 ```
 
+## Playbox: spinner pace and peers that send nothing
+```send
+L=/proc/1/root/data/condor/init.log
+grep -E "playbox: (spinner|.*nothing received|.*nothing sent|.*next source|.*file [0-9]+ of)|margin-init starting" $L | tail -40
+echo "--- the last stuck torrent, as the library saw it"
+head -c 6000 /proc/1/root/data/condor/playbox/torrent-status.txt 2>/dev/null || echo "none written yet"
+```
+
 ## Video chip: play a 1080p test film the Android way
 ```send
 cd /root

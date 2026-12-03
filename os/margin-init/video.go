@@ -86,46 +86,54 @@ type videoPlayer struct {
 	loadAt    time.Time       // when loading began (the loading screen's clock)
 	textAt    time.Time       // the loading screen's text was last redrawn
 	clockAt   image.Rectangle // where the loading screen's running clock goes (videoClockPart)
-	msg       string
-	url       string
-	audioURL  string // the sound's own stream (YouTube), "" = the film's
-	skipNote  string // "Skipped sponsor", shown a moment
-	probe     *videoProbe
-	run       *videoRun
-	ctx       context.Context
-	cancel    context.CancelFunc
-	pos       float64 // the time of the frame on screen
-	speed     float64
-	light     bool // half resolution, pixel-doubled
-	halfRate  bool // half the frame rate (still behind at half size)
-	frame     []byte
-	fw, fh    int
-	fhalf     bool
-	controls  bool
-	ctlUntil  time.Time
-	ctlGen    int
-	buttons   []button // landscape coordinates
-	subLangs  []string
-	subLang   string
-	cues      []subCue
-	subMsg    string
-	subImg    *ovPart
-	subText   string
-	hud       string
-	hudUntil  time.Time
-	noSound   string
-	restarts  int
-	lastSave  time.Time
-	drops     int // frames skipped in the last stretch, to see whether it keeps up
-	shown     int
-	keepSince time.Time // when the current stretch of drops/shown began
-	scrub     float64   // the timeline's finger: the time it points at (-1: none)
-	touch     videoTouch
-	ticker    bool
-	pauseNext bool // show the next frame, then pause (a seek while paused)
-	overlay   []*ovPart
-	ovKey     string // what the overlay shows (videoOverlayKey): same key = the same parts
-	ovBuilds  int    // overlays drawn, for the frame log
+	cardKey   string          // what the loading card on screen says (loadCard.key)
+	cardBtnAt int             // where the loading card's buttons start in buttons
+	cardBusy  bool            // a card is being drawn off the lock (videoTicker)
+	clockImg  *image.RGBA     // the running clock's picture, drawn again in place each frame
+	// The loading screen's pace, for init.log (noteSpinFrame).
+	spinFrom, spinLast    time.Time
+	spinFrames, spinCards int
+	spinSlow, spinGap     time.Duration
+	msg                   string
+	url                   string
+	audioURL              string // the sound's own stream (YouTube), "" = the film's
+	skipNote              string // "Skipped sponsor", shown a moment
+	probe                 *videoProbe
+	run                   *videoRun
+	ctx                   context.Context
+	cancel                context.CancelFunc
+	pos                   float64 // the time of the frame on screen
+	speed                 float64
+	light                 bool // half resolution, pixel-doubled
+	halfRate              bool // half the frame rate (still behind at half size)
+	frame                 []byte
+	fw, fh                int
+	fhalf                 bool
+	controls              bool
+	ctlUntil              time.Time
+	ctlGen                int
+	buttons               []button // landscape coordinates
+	subLangs              []string
+	subLang               string
+	cues                  []subCue
+	subMsg                string
+	subImg                *ovPart
+	subText               string
+	hud                   string
+	hudUntil              time.Time
+	noSound               string
+	restarts              int
+	lastSave              time.Time
+	drops                 int // frames skipped in the last stretch, to see whether it keeps up
+	shown                 int
+	keepSince             time.Time // when the current stretch of drops/shown began
+	scrub                 float64   // the timeline's finger: the time it points at (-1: none)
+	touch                 videoTouch
+	ticker                bool
+	pauseNext             bool // show the next frame, then pause (a seek while paused)
+	overlay               []*ovPart
+	ovKey                 string // what the overlay shows (videoOverlayKey): same key = the same parts
+	ovBuilds              int    // overlays drawn, for the frame log
 }
 
 type videoTouch struct {
@@ -1222,7 +1230,7 @@ func (c *console) videoPrepare(v *videoPlayer) {
 	if !set("probing", "") {
 		return
 	}
-	p, err := probeVideo(v.ctx, url)
+	p, err := c.probeOrNextSource(v, &j, &url)
 	// A torrent read can fail at the start (its data still arriving, the torrent closed and
 	// opened again): try again a few times before saying the film can't be played.
 	for try := 1; err != nil && j != nil && try <= 3 && v.ctx.Err() == nil; try++ {
@@ -1256,7 +1264,7 @@ func (c *console) videoPrepare(v *videoPlayer) {
 				break
 			}
 		}
-		p, err = probeVideo(v.ctx, url)
+		p, err = c.probeOrNextSource(v, &j, &url)
 	}
 	if v.ctx.Err() != nil {
 		return
@@ -1560,11 +1568,22 @@ func (c *console) videoTicker(v *videoPlayer) {
 			case v.frame == nil && v.state != "failed" || v.state == "seeking" || v.state == "starting":
 				// The spinner alone at every step; the text (and everything live) 4 times a second.
 				t0 := time.Now()
-				text := time.Since(v.textAt) >= 250*time.Millisecond
+				every := 250 * time.Millisecond
+				if v.frame != nil { // seeking over the picture: the whole controls are drawn again
+					every = time.Second
+				}
+				text := time.Since(v.textAt) >= every
 				if text {
 					v.textAt = t0
 				}
+				if text && v.frame == nil && v.overlay != nil {
+					// The words: drawn off the lock when they changed, then swapped in (drawing
+					// them under it stalled the spinner four times a second on the tablet).
+					c.videoLoadingText(v)
+					text = false
+				}
 				c.videoLoadingFrame(text)
+				v.noteSpinFrame(time.Since(t0))
 				// The next frame at the panel's next refresh; a slow frame leaves the touches
 				// as much time again before the next.
 				wait, vsync = max(time.Since(t0)-8*time.Millisecond, 0), true

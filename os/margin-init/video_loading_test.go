@@ -78,11 +78,12 @@ func TestSpinnerTurns(t *testing.T) {
 	if p := spinnerPos(base.Add(spinTurn)); p != 0 {
 		t.Fatalf("a whole turn on: position %d", p)
 	}
-	a, b := spinSprite(0, 84, false), spinSprite(15, 84, false)
+	a, _ := spinSprite(0, 84, false)
+	b, _ := spinSprite(15, 84, false)
 	if string(a.Pix) == string(b.Pix) {
 		t.Fatal("a quarter turn on, the spinner looks the same")
 	}
-	if spinSprite(0, 84, false) != a {
+	if a2, _ := spinSprite(0, 84, false); a2 != a {
 		t.Fatal("the spinner's positions aren't kept")
 	}
 	// The spokes stand still: only how bright each one is changes.
@@ -145,6 +146,73 @@ func TestSpinnerFrameOnlyItsRows(t *testing.T) {
 	c.videoRecompose(0, H, v.overlay)
 	if string(strip) != string(c.s.buf) {
 		t.Fatal("redrawing the spinner's rows alone left a different screen than a whole redraw")
+	}
+	c.vid = nil
+}
+
+// The loading card's words are drawn off the lock and swapped in: only the rows whose words
+// changed are redrawn, and the screen ends as a whole redraw would leave it.
+func TestLoadingCardSwappedIn(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.mode, c.screenOn = modeVideo, true
+	v := &videoPlayer{req: videoReq{title: "Buddy"}, state: "probing", msg: "Trying again (1 of 3)…", speed: 1, ctx: ctx, cancel: cancel, scrub: -1, loadAt: time.Now()}
+	c.vid = v
+	c.videoCompose()
+	nb := len(v.buttons)
+	before := append([]byte(nil), c.s.buf...)
+	v.msg = "Trying again (2 of 3)…"
+	c.videoLoadingText(v)
+	if !v.cardBusy {
+		t.Fatal("changed words didn't start a card drawing")
+	}
+	drawMu.Unlock()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		drawMu.Lock()
+		if !v.cardBusy {
+			break
+		}
+		drawMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatal("the card wasn't swapped in")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	defer drawMu.Unlock()
+	if len(v.buttons) != nb {
+		t.Fatalf("buttons %d after the swap, %d before", len(v.buttons), nb)
+	}
+	var card *ovPart
+	for _, p := range v.overlay {
+		if p.live && !p.spin && !p.clock {
+			card = p
+		}
+	}
+	H, st := c.s.fbH, c.s.stride
+	changed := 0
+	for y := 0; y < H; y++ {
+		if string(before[y*st:(y+1)*st]) != string(c.s.buf[y*st:(y+1)*st]) {
+			changed++
+			if y < card.y || y >= card.y+card.img.Rect.Dy() {
+				t.Fatalf("row %d outside the card changed", y)
+			}
+		}
+	}
+	if changed == 0 || changed > card.img.Rect.Dy()/2 {
+		t.Fatalf("%d rows changed for one changed line (card %d rows)", changed, card.img.Rect.Dy())
+	}
+	got := append([]byte(nil), c.s.buf...)
+	c.videoRecompose(0, H, v.overlay)
+	if string(got) != string(c.s.buf) {
+		t.Fatal("the swapped card left a different screen than a whole redraw")
+	}
+	// Same words again: nothing to draw.
+	c.videoLoadingText(v)
+	if v.cardBusy {
+		t.Fatal("unchanged words drew the card again")
 	}
 	c.vid = nil
 }

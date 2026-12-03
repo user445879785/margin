@@ -80,6 +80,8 @@ type tjob struct {
 	speed    float64
 	shown    tstatus // the latest status, kept by pollStatus for the screens (under e.mu)
 	hasShown bool
+	readyAt  time.Time // when its details came (run)
+	dumped   bool      // torrent-status.txt written for it (diagnosePeers)
 }
 
 // tstatus is what the screens show about a job.
@@ -90,6 +92,8 @@ type tstatus struct {
 	Done, Size        int64   // the film's file
 	Name, Err, Saved  string
 	Elapsed           time.Duration
+	Got               int64    // useful bytes received from peers so far (any file)
+	Diag              peerDiag // what the connected peers do (diagnosePeers, every 2 s)
 }
 
 var setupNetOnce sync.Once
@@ -152,6 +156,7 @@ func (e *torrentEngine) client() (*torrent.Client, error) {
 		cfg.Logger = alog.Default.WithFilterLevel(alog.Error)
 		cfg.Slogger = slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
 		cfg.HTTPUserAgent = "Playbox (Margin)"
+		peerCallbacks(cfg) // which peers let us download (the loading screen, playbox_peers.go)
 		if torrentTestConfig != nil {
 			torrentTestConfig(cfg)
 		}
@@ -261,6 +266,7 @@ func (e *torrentEngine) run(j *tjob) {
 	} else {
 		j.state = "ready"
 	}
+	j.readyAt = time.Now()
 	download := j.download
 	e.mu.Unlock()
 	touchDir(filepath.Join(torrentCacheDir, j.hash))
@@ -516,6 +522,7 @@ func (e *torrentEngine) status(j *tjob) tstatus {
 		*stats = t.Stats()
 		st.Peers, st.Seeds, st.All = stats.ActivePeers, stats.ConnectedSeeders, stats.TotalPeers
 		read := stats.BytesReadUsefulData.Int64()
+		st.Got = read
 		e.mu.Lock()
 		// The speed, measured every quarter second (the loading screen shows it live), smoothed.
 		if now := time.Now(); j.lastAt.IsZero() || now.Sub(j.lastAt) >= 250*time.Millisecond {
@@ -545,8 +552,18 @@ func (e *torrentEngine) status(j *tjob) tstatus {
 // torrent is dropped; a screen that asked under drawMu froze with it (the player's spinner
 // moved once every 2 s, 2026-11-08). Screens read the kept copy (shownStatus) instead.
 func (e *torrentEngine) pollStatus(j *tjob) {
-	for {
+	var diag peerDiag
+	for n := 0; ; n++ {
 		st := e.status(j)
+		// The peers' states every 2 s, while nothing has come (reading them walks every peer
+		// under the client's lock: not for the whole film).
+		if st.State != "saved" && st.Got == 0 && st.Peers > 0 {
+			if n%8 == 0 {
+				e.diagnosePeers(j, &st)
+				diag = st.Diag
+			}
+			st.Diag = diag
+		}
 		e.mu.Lock()
 		j.shown, j.hasShown = st, true
 		done := j.state == "stopped" || j.state == "failed" || j.state == "saved"
