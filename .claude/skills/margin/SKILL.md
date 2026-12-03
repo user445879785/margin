@@ -76,6 +76,9 @@ questions):
 - Android's side (outside the chroot: /data/condor, Android's programs with their environment):
   through Margin's plain root shell, `printf '%s\n' '<cmds>; exit' | timeout 120 nc 127.0.0.1 2324`.
   From Alpine, Android's files are under /proc/1/root.
+- It runs one-shot (`claude -p`): ending its turn ends the order, and it can't schedule a wake-up
+  (seen 2026-12-03, order 0003: it stopped "waiting for the next tick" mid-build). For long steps
+  tell it to wait inside ONE looping Bash call with a long timeout (its system notes say so too).
 - One tablet build per order (minutes each). Never order anything the safety rules forbid
   (flash/`dd of=`/hook/sector 0/wipes); never order a reboot or killing condor-init unless the
   task is exactly that and the user agreed.

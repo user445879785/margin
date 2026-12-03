@@ -410,7 +410,10 @@ Only run update, update --local or margin-publish when the order asks for it. up
 stops you mid-step: the bridge then starts again by itself and carries on with this conversation, so after an
 update just go on with the rest of the order. Android's side (outside Alpine's chroot) is reachable through Margin's
 plain root shell: printf '%s\n' '<commands>; exit' | timeout 120 nc 127.0.0.1 2324 (Android's files are also under
-/proc/1/root from Alpine). Never reboot the tablet or kill condor-init unless the order says so.`
+/proc/1/root from Alpine). Never reboot the tablet or kill condor-init unless the order says so.
+You run one-shot (claude -p): when you end your turn the order is over, and wake-ups (ScheduleWakeup) or
+background tasks you'd come back to don't work. To wait for something, use ONE Bash call that loops until it's done,
+with a long Bash timeout, e.g. timeout 900 sh -c 'while [ -d /proc/PID ]; do sleep 15; done'; then report.`
 }
 
 // bridgeRun gives one order to Claude Code and sends back what happened.
