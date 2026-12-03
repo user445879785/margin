@@ -27,11 +27,18 @@ type httpDownload struct {
 	err, path      string
 	stop           context.CancelFunc
 	started        time.Time
+	dir            string            // where it goes ("" = Movies, as a film in the library)
+	onSaved        func(path string) // (podcasts) told where it was saved
 }
 
 func startHTTPDownload(key, u, name string, meta metaItem, changed func()) *httpDownload {
+	return startHTTPDownloadTo(key, u, name, meta, changed, "", nil)
+}
+
+// startHTTPDownloadTo saves into dir (a podcast's episode), telling onSaved where.
+func startHTTPDownloadTo(key, u, name string, meta metaItem, changed func(), dir string, onSaved func(string)) *httpDownload {
 	ctx, cancel := context.WithCancel(context.Background())
-	d := &httpDownload{key: key, name: name, url: u, meta: meta, state: "downloading", stop: cancel, started: time.Now()}
+	d := &httpDownload{key: key, name: name, url: u, meta: meta, state: "downloading", stop: cancel, started: time.Now(), dir: dir, onSaved: onSaved}
 	go func() {
 		err := d.run(ctx, changed)
 		d.mu.Lock()
@@ -67,7 +74,16 @@ func (d *httpDownload) run(ctx context.Context, changed func()) error {
 		return fmt.Errorf("the server answered %s", resp.Status)
 	}
 	ext := strings.ToLower(path.Ext(req.URL.Path))
-	if !videoExts[ext] {
+	dir := moviesDir
+	if d.dir != "" {
+		dir = d.dir
+		if len(ext) < 2 || len(ext) > 5 {
+			ext = ".mp3"
+			if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "mp4") || strings.Contains(ct, "m4a") || strings.Contains(ct, "aac") {
+				ext = ".m4a"
+			}
+		}
+	} else if !videoExts[ext] {
 		ext = ".mp4"
 		if ct := resp.Header.Get("Content-Type"); strings.Contains(ct, "matroska") {
 			ext = ".mkv"
@@ -75,8 +91,8 @@ func (d *httpDownload) run(ctx context.Context, changed func()) error {
 			ext = ".webm"
 		}
 	}
-	os.MkdirAll(moviesDir, 0o755)
-	dst := freeFilmName(moviesDir, safeFileName(d.name), ext)
+	os.MkdirAll(dir, 0o755)
+	dst := freeFilmName(dir, safeFileName(d.name), ext)
 	d.mu.Lock()
 	d.size = resp.ContentLength
 	d.mu.Unlock()
@@ -120,6 +136,10 @@ func (d *httpDownload) run(ctx context.Context, changed func()) error {
 	d.mu.Lock()
 	d.path = dst
 	d.mu.Unlock()
+	if d.onSaved != nil {
+		d.onSaved(dst)
+		return nil
+	}
 	pbLib.addDownload(pbDownload{Path: dst, Name: strings.TrimSuffix(filepath.Base(dst), ext), ID: d.meta.ID, Type: d.meta.Type, Poster: d.meta.Poster, Added: time.Now()})
 	return nil
 }

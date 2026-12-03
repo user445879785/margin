@@ -31,6 +31,9 @@ func (c *console) key(code uint16, value int32) {
 		c.setScreen(!c.screenOn)
 	case keyVolumeUp, keyVolumeDown:
 		if !c.screenOn {
+			if a := c.aud; a != nil && a.state == "playing" { // listening, screen off: the volume
+				c.listenVolume(code == keyVolumeUp)
+			}
 			return
 		}
 		if c.mode == modeVideo && c.vid != nil && !c.locked {

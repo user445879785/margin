@@ -102,14 +102,15 @@ func (d *pbDetail) info() metaItem {
 // --- settings ------------------------------------------------------------------------------
 
 type pbSettings struct {
-	PosterCols int    `json:"posterColumns"`
-	NoGestures bool   `json:"noVerticalGestures,omitempty"`
-	Light      bool   `json:"lightPicture,omitempty"` // half the resolution: smoother on this processor
-	SubLang    string `json:"subtitleLanguage,omitempty"`
-	Flip       bool   `json:"flipPicture,omitempty"` // the picture turned the other way up
-	Volume     int    `json:"volume"`                // percent, 0 to 150
-	Sort       string `json:"sourceSort,omitempty"`
-	SortChosen bool   `json:"sourceSortChosen,omitempty"` // picked by hand since "Starts Fastest" came
+	PosterCols  int    `json:"posterColumns"`
+	NoGestures  bool   `json:"noVerticalGestures,omitempty"`
+	Light       bool   `json:"lightPicture,omitempty"` // half the resolution: smoother on this processor
+	SubLang     string `json:"subtitleLanguage,omitempty"`
+	Flip        bool   `json:"flipPicture,omitempty"` // the picture turned the other way up
+	Volume      int    `json:"volume"`                // percent, 0 to 150
+	Sort        string `json:"sourceSort,omitempty"`
+	SortChosen  bool   `json:"sourceSortChosen,omitempty"` // picked by hand since "Starts Fastest" came
+	SkipSilence bool   `json:"skipSilence,omitempty"`      // podcasts: quiet stretches shortened
 }
 
 var pbClientOnce sync.Once
@@ -622,6 +623,12 @@ func (c *console) playboxPage() *page {
 		return c.pbDetailPage()
 	}
 	switch pb.view {
+	case "youtube":
+		return c.ytPage()
+	case "podcasts":
+		return c.pcPage()
+	case "nowplaying":
+		return c.nowPlayingPage()
 	case "library":
 		return c.pbLibraryPage()
 	case "addons":
@@ -1833,6 +1840,9 @@ func (c *console) playboxTap(id string) bool {
 	if pb.typing && id != "pb:type:"+pb.field {
 		c.pbDone(false) // a tap elsewhere: what was typed stays
 	}
+	if c.npTap(id) || c.ytTap(id) || c.pcTap(id) {
+		return true
+	}
 	d := pb.sel
 	switch {
 	case strings.HasPrefix(id, "pbt:"):
@@ -1840,17 +1850,31 @@ func (c *console) playboxTap(id string) bool {
 		if v == pb.view && pb.sel == nil && v == "discover" && pb.query != "" {
 			pb.query = "" // Discover again: back to the catalogs
 		}
+		if v == pb.view { // the tab again: back to its top page
+			c.yt.sel, c.yt.channel, c.pc.show, c.pc.ep = nil, "", "", nil
+		}
 		pb.view, pb.sel = v, nil
 		c.setScroll(modePlaybox, 0)
 	case id == "pb:search":
-		pb.view, pb.sel = "discover", nil
-		c.setScroll(modePlaybox, 0)
-		pb.typing, pb.field, pb.editing, c.fieldBack = true, "search", pb.query, 0
+		switch pb.view { // the search of the tab on show
+		case "youtube":
+			c.yt.sel, c.yt.channel = nil, ""
+			c.setScroll(modePlaybox, 0)
+			pb.typing, pb.field, pb.editing, c.fieldBack = true, "ytsearch", c.yt.query, 0
+		case "podcasts":
+			c.pc.show, c.pc.ep = "", nil
+			c.setScroll(modePlaybox, 0)
+			pb.typing, pb.field, pb.editing, c.fieldBack = true, "pcsearch", c.pc.query, 0
+		default:
+			pb.view, pb.sel = "discover", nil
+			c.setScroll(modePlaybox, 0)
+			pb.typing, pb.field, pb.editing, c.fieldBack = true, "search", pb.query, 0
+		}
 		c.skb.visible = true
 	case strings.HasPrefix(id, "pb:type:"):
 		f := strings.TrimPrefix(id, "pb:type:")
 		if !pb.typing || pb.field != f {
-			cur := map[string]string{"search": pb.query, "addonurl": pb.addonURL, "addonfind": pb.addonFind}[f]
+			cur := map[string]string{"search": pb.query, "addonurl": pb.addonURL, "addonfind": pb.addonFind, "ytsearch": c.yt.query, "pcsearch": c.pc.query}[f]
 			pb.typing, pb.field, pb.editing, c.fieldBack = true, f, cur, 0
 		}
 		c.skb.visible = true
@@ -1864,6 +1888,16 @@ func (c *console) playboxTap(id string) bool {
 		i, _ := strconv.Atoi(strings.TrimPrefix(id, "pb:item:"))
 		if i >= 0 && i < len(pb.items) {
 			it := pb.items[i]
+			if it.Type == "youtube" && strings.HasPrefix(it.ID, "yt:") { // from the library: its YouTube page
+				c.transition("push", image.Rectangle{}, func() {
+					pb.view, pb.sel = "youtube", nil
+					c.yt.channel = ""
+					c.ytOpen(ytVideo{ID: strings.TrimPrefix(it.ID, "yt:"), Title: it.Name, Channel: it.ReleaseInfo})
+					c.setScroll(modePlaybox, 0)
+					c.showPage()
+				})
+				return true
+			}
 			c.transition("push", image.Rectangle{}, func() {
 				c.pbOpen(it)
 				c.showPage()
@@ -2089,6 +2123,17 @@ func (c *console) pbKey(b []byte) {
 		return
 	}
 	c.fieldTyped()
+	if pb.field == "pcsearch" { // podcasts: as you type, after a pause (Apple answers fast)
+		q := pb.editing
+		time.AfterFunc(600*time.Millisecond, func() {
+			drawMu.Lock()
+			defer drawMu.Unlock()
+			if pb.typing && pb.field == "pcsearch" && pb.editing == q && len([]rune(strings.TrimSpace(q))) >= 2 && q != c.pc.query {
+				c.pcSearchNow(q)
+				c.pbRedraw()
+			}
+		})
+	}
 	if pb.field == "search" { // search as you type, after a pause (Playbox waits 350 ms)
 		q := pb.editing
 		time.AfterFunc(400*time.Millisecond, func() {
@@ -2120,6 +2165,20 @@ func (c *console) pbDone(enter bool) {
 		}
 	case "addonfind":
 		pb.addonFind = text
+	case "ytsearch":
+		if text != c.yt.query || enter && !c.yt.searching {
+			c.setScroll(modePlaybox, 0)
+			c.ytSearchNow(text)
+		}
+	case "yttopic":
+		if text != "" {
+			ytData.addTopic(text)
+		}
+	case "pcsearch":
+		if text != c.pc.query || enter && !c.pc.searching {
+			c.setScroll(modePlaybox, 0)
+			c.pcSearchNow(text)
+		}
 	}
 }
 

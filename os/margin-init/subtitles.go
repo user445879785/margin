@@ -167,5 +167,9 @@ func loadSubtitles(s addonSubtitle) ([]subCue, error) {
 			b = u
 		}
 	}
-	return parseSubtitles(decodeSubtitles(b, s.Lang)), nil
+	cues := parseSubtitles(decodeSubtitles(b, s.Lang))
+	if strings.HasPrefix(s.ID, "yt-auto:") { // YouTube's automatic captions roll: each line once
+		cues = fixRollingCues(cues)
+	}
+	return cues, nil
 }

@@ -45,6 +45,7 @@ batches**: several items per merge, not one merge per item (the user, 2026-11-01
 10. **Notes app**: Markdown notes, synced with Soma's notes on the phone.
 
 ## Batch 4: YouTube + Podcasts in Playbox (the user's 30 answers, 2026-12-03)
+**Built 2026-12-03** (youtube*.go, podcast*.go, listen.go; see CLAUDE.md). Not yet verified on the tablet.
 All of it in **one batch** (the user: "All"). Not wanted (asked 2026-12-03): phone-as-keyboard
 (the Clipboard already covers it), read-aloud, landscape two-page reading, charging screen,
 focus timer, screenshots to the phone.
