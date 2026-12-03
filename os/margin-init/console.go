@@ -142,9 +142,12 @@ type console struct {
 	gpuStarting      bool
 	gpuFailed        bool
 	wui              wordsUI
-	pb               pbUI         // the Playbox tab (playbox.go)
-	vid              *videoPlayer // the film playing (video.go), nil when none
-	br               browserUI    // the Browser tab (browser.go)
+	pb               pbUI          // the Playbox tab (playbox.go)
+	vid              *videoPlayer  // the film playing (video.go), nil when none
+	aud              *listenPlayer // what's being listened to (listen.go), nil when nothing
+	yt               ytUI          // Playbox's YouTube tab (youtube.go)
+	pc               pcUI          // Playbox's Podcasts tab (podcasts.go)
+	br               browserUI     // the Browser tab (browser.go)
 	clients          map[net.Conn]bool
 }
 

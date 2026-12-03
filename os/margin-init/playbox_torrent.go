@@ -694,6 +694,24 @@ func (e *torrentEngine) streamURL(j *tjob, direct, local string) (string, error)
 	return "http://" + addr + "/r?u=" + url.QueryEscape(direct), nil
 }
 
+// relayURL is a web address through the relay with the User-Agent it wants (YouTube's
+// addresses are tied to the one yt-dlp used); YouTube's are asked for in 10 MB pieces, as
+// YouTube slows down one long request.
+func (e *torrentEngine) relayURL(direct, ua string) (string, error) {
+	addr, err := e.mediaServer()
+	if err != nil {
+		return "", err
+	}
+	q := url.Values{"u": {direct}}
+	if ua != "" {
+		q.Set("ua", ua)
+	}
+	if strings.Contains(direct, "googlevideo.com") {
+		q.Set("chunk", "1")
+	}
+	return "http://" + addr + "/r?" + q.Encode(), nil
+}
+
 func fileIndex(t *torrent.Torrent, f *torrent.File) int {
 	for i, x := range t.Files() {
 		if x == f {
@@ -761,6 +779,10 @@ func serveRelay(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "bad address", http.StatusBadRequest)
 		return
 	}
+	ua := r.URL.Query().Get("ua")
+	if ua == "" {
+		ua = "Mozilla/5.0 (Linux; Android 4.2.2) Playbox"
+	}
 	get := func(rangeHdr string) (*http.Response, error) {
 		req, err := http.NewRequestWithContext(r.Context(), r.Method, target, nil)
 		if err != nil {
@@ -769,8 +791,12 @@ func serveRelay(w http.ResponseWriter, r *http.Request) {
 		if rangeHdr != "" {
 			req.Header.Set("Range", rangeHdr)
 		}
-		req.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 4.2.2) Playbox")
+		req.Header.Set("User-Agent", ua)
 		return relayClient().Do(req)
+	}
+	if r.URL.Query().Get("chunk") == "1" {
+		relayChunked(w, r, get)
+		return
 	}
 	resp, err := get(r.Header.Get("Range"))
 	if err != nil {
@@ -817,6 +843,99 @@ func serveRelay(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		resp = next
+	}
+}
+
+// relayChunk is the piece a chunked relay asks for at a time.
+var relayChunk int64 = 10 << 20
+
+// relayChunked answers a range (or the whole file) by asking the source for it piece by piece,
+// as one answer to the player.
+func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*http.Response, error)) {
+	var start, stop int64 = 0, -1 // stop: the last byte wanted (-1: to the end)
+	ranged := false
+	if rh := r.Header.Get("Range"); strings.HasPrefix(rh, "bytes=") {
+		a, b, _ := strings.Cut(strings.TrimPrefix(rh, "bytes="), "-")
+		if v, err := strconv.ParseInt(a, 10, 64); err == nil {
+			start, ranged = v, true
+		}
+		if v, err := strconv.ParseInt(b, 10, 64); err == nil {
+			stop = v
+		}
+	}
+	piece := func(from int64) (*http.Response, int64, error) {
+		to := from + relayChunk - 1
+		if stop >= 0 && to > stop {
+			to = stop
+		}
+		resp, err := get(fmt.Sprintf("bytes=%d-%d", from, to))
+		if err != nil {
+			return nil, 0, err
+		}
+		if resp.StatusCode != http.StatusPartialContent {
+			resp.Body.Close()
+			return nil, 0, fmt.Errorf("the source answered %s", resp.Status)
+		}
+		var total int64 = -1
+		if cr := resp.Header.Get("Content-Range"); cr != "" {
+			if i := strings.LastIndex(cr, "/"); i >= 0 {
+				total, _ = strconv.ParseInt(cr[i+1:], 10, 64)
+			}
+		}
+		return resp, total, nil
+	}
+	resp, total, err := piece(start)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	if total < 0 {
+		resp.Body.Close()
+		http.Error(w, "the source didn't say its size", http.StatusBadGateway)
+		return
+	}
+	end := total - 1
+	if stop >= 0 && stop < end {
+		end = stop
+	}
+	if ct := resp.Header.Get("Content-Type"); ct != "" {
+		w.Header().Set("Content-Type", ct)
+	}
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+	if ranged {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, total))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	if r.Method == http.MethodHead {
+		resp.Body.Close()
+		return
+	}
+	pos := start
+	for tries := 0; pos <= end; {
+		n, err := io.Copy(w, resp.Body)
+		resp.Body.Close()
+		pos += n
+		if r.Context().Err() != nil {
+			return
+		}
+		if err != nil {
+			if tries++; tries > 5 {
+				return
+			}
+			time.Sleep(time.Second)
+		} else {
+			tries = 0
+		}
+		if pos > end {
+			return
+		}
+		if resp, _, err = piece(pos); err != nil {
+			log.Printf("playbox: relay piece at %d MB: %v", pos>>20, err)
+			return
+		}
 	}
 }
 

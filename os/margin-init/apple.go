@@ -325,7 +325,8 @@ const (
 type tabItem struct {
 	id, label string
 	r         image.Rectangle
-	icon      bool // the search pill
+	icon      bool          // the search pill
+	island    *listenPlayer // the Playbox tab while something plays (listen.go)
 }
 
 // tabLayout places the tabs for a page whose selected tab is on: the main row, the row under
@@ -339,10 +340,14 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		{id: "tab:browser", label: "Browser"}, {id: "tab:settings", label: "Settings"}, {id: "tab:terminal", label: "Terminal"}}
 	widths := make([]int, len(tabs))
 	total := 0
-	for pad := 56; pad >= 24; pad -= 4 { // as roomy as fits beside the reading goal
+	isl := c.islandOn()
+	for pad := 56; pad >= 16; pad -= 4 { // as roomy as fits beside the reading goal
 		total = 0
 		for i, t := range tabs {
 			widths[i] = ui.TextWidth(f.callout, t.label) + pad
+			if isl != nil && t.id == "tab:playbox" {
+				widths[i] = islandWidth()
+			}
 			total += widths[i]
 		}
 		if total <= c.s.W-2*140 {
@@ -353,6 +358,9 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 	mainOn, subOn = -1, -1
 	for i := range tabs {
 		tabs[i].r = image.Rect(x, tabBarTop+8, x+widths[i], tabBarBot-8)
+		if isl != nil && tabs[i].id == "tab:playbox" {
+			tabs[i].island = isl
+		}
 		if id := tabs[i].id; id == on || id == "tab:margin" && margin || id == "tab:playbox" && playbox || id == "tab:terminal" && terminal {
 			mainOn = i
 		}
@@ -365,7 +373,8 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		names = []tabItem{{id: "tab:home", label: "Home"}, {id: "tab:library", label: "Library"}, {id: "tab:store", label: "Store"}, {id: "tab:words", label: "Words"}}
 		search = "tab:search"
 	case playbox:
-		names = []tabItem{{id: "pbt:discover", label: "Discover"}, {id: "pbt:library", label: "Library"}, {id: "pbt:addons", label: "Add-ons"}, {id: "pbt:settings", label: "Settings"}}
+		names = []tabItem{{id: "pbt:discover", label: "Films"}, {id: "pbt:youtube", label: "YouTube"}, {id: "pbt:podcasts", label: "Podcasts"},
+			{id: "pbt:library", label: "Library"}, {id: "pbt:addons", label: "Add-ons"}, {id: "pbt:settings", label: "Settings"}}
 		search = "pb:search"
 	case terminal: // the Terminal's two tabs (termtabs.go)
 		names = []tabItem{{id: termTabIDs[termShell], label: "Shell"}, {id: termTabIDs[termClaude], label: "Claude"}}
@@ -405,6 +414,10 @@ func drawTabs(img *image.RGBA, main, sub []tabItem, mainPill, subPill *image.Rec
 		ui.RoundRect(img, *mainPill, mainPill.Dy()/2, apTabOn)
 	}
 	for _, t := range main {
+		if t.island != nil {
+			drawIsland(img, t.r, t.island)
+			continue
+		}
 		face := f.callout
 		if bold[t.id] {
 			face = textFace("inter-semibold", fonts.InterSemiBold, true, 30*textScale)
@@ -468,6 +481,9 @@ func (c *console) booksTabs(p *page, on string) {
 	}
 	drawTabs(img, main, sub, mp, sp, bold)
 	for _, t := range main {
+		if t.island != nil { // its play button first: it wins over the tab
+			p.buttons = append([]button{{"isl:play", islandPlayRect(t.r).Inset(-8)}}, p.buttons...)
+		}
 		p.buttons = append(p.buttons, button{t.id, image.Rect(t.r.Min.X, tabBarTop, t.r.Max.X, tabBarBot+6)})
 	}
 	for _, t := range sub {
@@ -516,7 +532,15 @@ func (c *console) booksTap(id string) bool {
 	case "tab:soma":
 		c.setMode(modeSoma)
 		go soma.sync()
+	case "isl:play":
+		return c.npTap(id)
 	case "tab:playbox":
+		if c.islandOn() != nil { // the island: it opens Now Playing
+			c.pb.view, c.pb.sel, c.yt.sel, c.yt.channel, c.pc.show, c.pc.ep = "nowplaying", nil, nil, "", "", nil
+			c.setScroll(modePlaybox, 0)
+			c.setMode(modePlaybox)
+			return true
+		}
 		if c.mode == modePlaybox && c.pb.sel != nil { // Playbox again: back to its tab's top
 			c.pb.sel = nil
 			c.setScroll(modePlaybox, 0)

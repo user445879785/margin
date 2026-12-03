@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/color"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -53,6 +55,19 @@ type videoReq struct {
 	from             mode
 	alts             []*addonStream // next torrents to try if this one finds no peers
 	src              *addonStream   // a torrent to start (by videoPrepare, off the screen's lock)
+
+	// YouTube and podcasts (youtube.go, podcasts.go):
+	ua       string                 // the User-Agent the web address wants (YouTube's)
+	audioURL string                 // the sound, when it's a stream of its own
+	lower    *ytPick                // a smaller picture to fall back on if this one can't keep up
+	prepare  func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
+	speed    float64                // the speed to start at (0 = 1x)
+	onSpeed  func(float64)          // keeps a speed chosen (per channel)
+	chapters []ytChapter            // marks on the timeline
+	segs     []sbSegment            // sponsor segments skipped (SponsorBlock)
+	segsGet  func() []sbSegment     // asks for them, off the screen's lock
+	onEnd    func()                 // after the end: the next in Up Next
+	onPos    func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
 }
 
 type videoProbe struct {
@@ -74,6 +89,8 @@ type videoPlayer struct {
 	spinAt    time.Time // ...since when
 	msg       string
 	url       string
+	audioURL  string // the sound's own stream (YouTube), "" = the film's
+	skipNote  string // "Skipped sponsor", shown a moment
 	probe     *videoProbe
 	run       *videoRun
 	ctx       context.Context
@@ -356,6 +373,74 @@ type videoRun struct {
 	hwOK       bool    // hwFrames/hwAt are read from statusPath
 	dropped    bool    // paused with the sound's aplay dropped: a new one starts on play
 	pauseClock float64 // the clock while paused with the sound dropped
+
+	// Skip silences (podcasts): quiet stretches past silenceKeep are left out of what goes to
+	// aplay; marks note how much was left out up to each point of the output, so the time in
+	// the episode is still known (srcClock). Written by pumpSound, under mu.
+	skipSilence bool
+	silent      int64
+	skipped     int64
+	marks       []silenceMark
+}
+
+type silenceMark struct{ out, skipped int64 }
+
+// silenceKeep: a pause shorter than this is kept as it is (speech needs its breaths).
+const silenceKeep = audioBytesSec * 35 / 100
+
+// silenceLevel: a block whose loudest sample stays under this is quiet (about -42 dB).
+const silenceLevel = 260
+
+// dropSilence returns the block without its part of a long quiet stretch. Called by pumpSound
+// only (r.read is its own).
+func (r *videoRun) dropSilence(b []byte) []byte {
+	peak := 0
+	for i := 0; i+1 < len(b); i += 2 {
+		v := int(int16(binary.LittleEndian.Uint16(b[i:])))
+		if v < 0 {
+			v = -v
+		}
+		peak = max(peak, v)
+	}
+	if peak >= silenceLevel {
+		r.silent = 0
+		return b
+	}
+	r.silent += int64(len(b))
+	if r.silent <= silenceKeep {
+		return b
+	}
+	r.mu.Lock()
+	r.skipped += int64(len(b))
+	if n := len(r.marks); n > 0 && r.marks[n-1].out == r.read {
+		r.marks[n-1].skipped = r.skipped
+	} else {
+		r.marks = append(r.marks, silenceMark{r.read, r.skipped})
+	}
+	r.mu.Unlock()
+	return b[:0]
+}
+
+// skippedBefore is how much quiet was left out before output offset out. Caller holds mu.
+func (r *videoRun) skippedBefore(out int64) int64 {
+	i := sort.Search(len(r.marks), func(i int) bool { return r.marks[i].out > out })
+	if i == 0 {
+		return 0
+	}
+	return r.marks[i-1].skipped
+}
+
+// srcClock is the run's time in the source (before the speed): what was heard, with the quiet
+// stretches left out added back.
+func (r *videoRun) srcClock() float64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	t := r.clockLocked()
+	if r.skipSilence && r.audio.Load() {
+		out := int64(t * audioBytesSec)
+		t += float64(r.skippedBefore(out)) / audioBytesSec
+	}
+	return t
 }
 
 // soundRing is how much sound is kept to resend after a pause (well over the chip's queue).
@@ -417,11 +502,32 @@ func ffmpegVideoArgs(url string, p *videoProbe, base, speed float64, fw, fh int)
 
 // ffmpegAudioArgs: the sound from base seconds, as 16-bit stereo at 48 kHz.
 func ffmpegAudioArgs(url string, p *videoProbe, base, speed float64) []string {
-	args := append(seekArgs(url, base), "-map", "0:"+strconv.Itoa(p.audio), "-vn", "-sn", "-dn")
-	if speed != 1 {
-		args = append(args, "-af", "atempo="+strconv.FormatFloat(speed, 'f', 2, 64))
+	m := "0:" + strconv.Itoa(p.audio)
+	if p.audio < 0 { // a stream of its own, or an audio file (its cover can be stream 0)
+		m = "0:a:0"
+	}
+	args := append(seekArgs(url, base), "-map", m, "-vn", "-sn", "-dn")
+	if f := atempo(speed); f != "" {
+		args = append(args, "-af", f)
 	}
 	return append(args, "-ac", "2", "-ar", strconv.Itoa(audioRate), "-f", "s16le", "pipe:1")
+}
+
+// atempo is ffmpeg's filter for a speed (one atempo goes from 0.5 to 2: 3x is two).
+func atempo(speed float64) string {
+	if speed == 1 || speed <= 0 {
+		return ""
+	}
+	var parts []string
+	for speed > 2.0001 {
+		parts = append(parts, "atempo=2")
+		speed /= 2
+	}
+	for speed < 0.4999 {
+		parts = append(parts, "atempo=0.5")
+		speed /= 0.5
+	}
+	return strings.Join(append(parts, "atempo="+strconv.FormatFloat(speed, 'f', 3, 64)), ",")
 }
 
 // aplayArgs plays raw 16-bit stereo from its input through ALSA's default device.
@@ -431,7 +537,7 @@ var aplayArgs = []string{"-q", "-t", "raw", "-f", "S16_LE", "-c", "2", "-r", str
 // aplayPath is the program the sound goes to (tests replace it).
 var aplayPath = "/usr/bin/aplay"
 
-func startRun(ctx context.Context, url string, p *videoProbe, base, speed float64, fw, fh int, half bool, volume int) (*videoRun, error) {
+func startRun(ctx context.Context, url, audioURL string, p *videoProbe, base, speed float64, fw, fh int, half bool, volume int) (*videoRun, error) {
 	run := &videoRun{fw: fw, fh: fh, half: half, rate: p.rateVal, base: base, speed: speed, done: make(chan struct{})}
 	run.cond = sync.NewCond(&run.mu)
 	run.volume.Store(int32(volume))
@@ -446,8 +552,28 @@ func startRun(ctx context.Context, url string, p *videoProbe, base, speed float6
 	}
 	run.vcmd, run.vout = vcmd, out
 	go logLines(stderr, "ffmpeg", &run.errs)
-	if p.audio >= 0 {
+	switch {
+	case audioURL != "":
+		ap := *p
+		ap.audio = -1
+		run.startSound(ctx, audioURL, &ap)
+	case p.audio >= 0:
 		run.startSound(ctx, url, p)
+	}
+	return run, nil
+}
+
+// startSoundRun plays a sound alone (a podcast, a video listened to): the run has no picture,
+// its clock is the sound's. skipSilence shortens the quiet stretches (pumpSound).
+func startSoundRun(ctx context.Context, url string, base, speed float64, volume int, skipSilence bool) (*videoRun, error) {
+	run := &videoRun{base: base, speed: speed, done: make(chan struct{}), skipSilence: skipSilence}
+	run.cond = sync.NewCond(&run.mu)
+	run.volume.Store(int32(volume))
+	close(run.done)
+	run.startSound(ctx, url, &videoProbe{audio: -1})
+	if run.soundErr != "" {
+		run.kill()
+		return nil, errors.New(run.soundErr)
 	}
 	return run, nil
 }
@@ -802,6 +928,12 @@ func (r *videoRun) pumpSound() {
 			}
 			n, err := io.ReadFull(r.aout, buf)
 			n &^= 3
+			if n > 0 && r.skipSilence {
+				n = len(r.dropSilence(buf[:n]))
+				if n == 0 && err == nil {
+					continue
+				}
+			}
 			if n > 0 {
 				vol := int(r.volume.Load())
 				if vol != 100 {
@@ -882,9 +1014,25 @@ func (c *console) openVideo(req videoReq) {
 		from = modePlaybox
 	}
 	req.from = from
+	if a := c.aud; a != nil && a.state == "playing" { // a film's sound and an episode's don't mix
+		c.listenPause(a, true)
+	}
 	cfg := pbSettingsNow()
 	ctx, cancel := context.WithCancel(context.Background())
 	v := &videoPlayer{req: req, state: "starting", speed: 1, light: cfg.Light, ctx: ctx, cancel: cancel, scrub: -1, pos: req.start, loadAt: time.Now()}
+	if req.speed > 0 {
+		v.speed = req.speed
+	}
+	if get := req.segsGet; get != nil {
+		go func() {
+			segs := get()
+			drawMu.Lock()
+			if c.vid == v {
+				v.req.segs = segs
+			}
+			drawMu.Unlock()
+		}()
+	}
 	v.subLangs = subLangs(req.subs)
 	c.vid = v
 	c.mode = modeVideo
@@ -915,6 +1063,40 @@ func (c *console) videoPrepare(v *videoPlayer) {
 		set("failed", msg)
 		drawMu.Lock()
 		pbLastProblem = msg
+		drawMu.Unlock()
+	}
+	// A YouTube video asks YouTube for its addresses first (yt-dlp: a few seconds).
+	if prep := v.req.prepare; prep != nil && v.req.direct == "" && v.req.local == "" {
+		if !set("probing", "Asking YouTube…") {
+			return
+		}
+		drawMu.Lock()
+		r := v.req
+		drawMu.Unlock()
+		if err := prep(&r); err != nil {
+			if v.ctx.Err() == nil {
+				fail(err.Error())
+			}
+			return
+		}
+		drawMu.Lock()
+		if c.vid != v {
+			drawMu.Unlock()
+			return
+		}
+		v.req.direct, v.req.audioURL, v.req.ua, v.req.lower = r.direct, r.audioURL, r.ua, r.lower
+		if len(r.chapters) > 0 {
+			v.req.chapters = r.chapters
+		}
+		if len(r.subs) > 0 && len(v.req.subs) == 0 {
+			v.req.subs, v.subLangs = r.subs, subLangs(r.subs)
+			if r.subLang != "" && v.subLang == "" {
+				c.videoSetSubs(r.subLang)
+			}
+		}
+		if r.item.Name != "" && v.req.title == "" {
+			v.req.title = r.item.Name
+		}
 		drawMu.Unlock()
 	}
 	// The torrent starts here, not when the source was tapped: starting the client and adding
@@ -1009,8 +1191,14 @@ func (c *console) videoPrepare(v *videoPlayer) {
 	var err error
 	if j != nil && engine.status(j).State == "saved" { // it finished downloading meanwhile
 		url, err = engine.streamURL(nil, "", engine.status(j).Saved)
+	} else if v.req.ua != "" && v.req.local == "" && j == nil {
+		url, err = engine.relayURL(v.req.direct, v.req.ua)
 	} else {
 		url, err = engine.streamURL(j, v.req.direct, v.req.local)
+	}
+	var audioURL string
+	if err == nil && v.req.audioURL != "" && v.req.local == "" {
+		audioURL, err = engine.relayURL(v.req.audioURL, v.req.ua)
 	}
 	if err != nil {
 		fail(err.Error())
@@ -1067,7 +1255,7 @@ func (c *console) videoPrepare(v *videoPlayer) {
 	if c.vid != v {
 		return
 	}
-	v.url, v.probe = url, p
+	v.url, v.audioURL, v.probe = url, audioURL, p
 	if p.h > 720 || strings.Contains(strings.ToLower(p.videoCodec), "hevc") {
 		v.light = true
 	}
@@ -1099,7 +1287,7 @@ func (c *console) videoStart(t float64, keepPaused bool) {
 		tw, th = tw/2, th/2
 	}
 	fw, fh := fitFrame(v.probe, tw, th)
-	run, err := startRun(v.ctx, v.url, v.probe, t, v.speed, fw, fh, v.light, pbSettingsNow().Volume)
+	run, err := startRun(v.ctx, v.url, v.audioURL, v.probe, t, v.speed, fw, fh, v.light, pbSettingsNow().Volume)
 	if err != nil {
 		v.state, v.msg = "failed", err.Error()
 		c.videoRedraw()
@@ -1164,6 +1352,12 @@ func (c *console) videoFrames(v *videoPlayer, run *videoRun) {
 		run.frames++
 		v.frame, v.fw, v.fh, v.fhalf = buf, run.fw, run.fh, run.half
 		v.pos = run.base + ft*run.speed
+		if to, cat := skipTo(v.req.segs, v.pos); to > 0 && v.state == "playing" {
+			c.toastVideo("Skipped " + sbNames[cat])
+			c.videoSeek(to)
+			drawMu.Unlock()
+			return
+		}
 		if v.state == "starting" || v.state == "seeking" {
 			v.state = "playing"
 		}
@@ -1213,6 +1407,22 @@ func (c *console) videoKeepUp(v *videoPlayer) {
 		return
 	}
 	n := v.drops + v.shown
+	if n >= 3 && v.drops*3 > n && v.req.lower != nil {
+		low := v.req.lower
+		v.req.lower = nil
+		u, err := engine.relayURL(low.video.URL, v.req.ua)
+		au := ""
+		if err == nil && low.audio.URL != "" {
+			au, err = engine.relayURL(low.audio.URL, v.req.ua)
+		}
+		if err == nil {
+			log.Printf("playbox: %d of %d frames late: %dp instead", v.drops, n, low.height)
+			v.url, v.audioURL = u, au
+			c.toastVideo(fmt.Sprintf("%dp, to keep up", low.height))
+			c.videoStart(v.pos, false)
+			return
+		}
+	}
 	if n >= 3 && v.drops*3 > n {
 		log.Printf("playbox: %d of %d frames late: lighter picture", v.drops, n)
 		v.light = true
@@ -1277,6 +1487,15 @@ func (c *console) videoEnded() {
 	}
 	c.videoSavePos()
 	v.controls = true
+	if next := v.req.onEnd; next != nil { // Up Next: the next one, after a moment
+		time.AfterFunc(1500*time.Millisecond, func() {
+			drawMu.Lock()
+			defer drawMu.Unlock()
+			if c.vid == v && v.state == "ended" {
+				next()
+			}
+		})
+	}
 }
 
 // videoTicker redraws the player while no picture is moving: about 30 times a second while it
@@ -1353,12 +1572,28 @@ func (c *console) stopVideo() {
 // videoSavePos keeps where the film is, for Continue Watching. Caller holds drawMu.
 func (c *console) videoSavePos() {
 	v := c.vid
-	if v == nil || v.probe == nil || v.probe.duration <= 0 || v.req.item.ID == "" {
+	if v == nil || v.probe == nil || v.probe.duration <= 0 {
 		return
 	}
 	v.lastSave = time.Now()
 	it, ep, label, pos, dur := v.req.item, v.req.episode, v.req.epLabel, v.pos, v.probe.duration
-	go pbLib.played(it, ep, label, pos, dur)
+	if f := v.req.onPos; f != nil {
+		go f(pos, dur)
+	}
+	if it.ID != "" {
+		go pbLib.played(it, ep, label, pos, dur)
+	}
+}
+
+// chapterAt is the chapter playing at t (-1: none).
+func chapterAt(chs []ytChapter, t float64) int {
+	k := -1
+	for i, ch := range chs {
+		if ch.Start <= t+0.5 {
+			k = i
+		}
+	}
+	return k
 }
 
 // --- controls -------------------------------------------------------------------------------
@@ -1505,8 +1740,16 @@ func (c *console) videoTap(id string) {
 			}
 		}
 		v.speed = videoSpeeds[next]
+		if v.req.onSpeed != nil {
+			v.req.onSpeed(v.speed)
+		}
 		c.toastVideo(strconv.FormatFloat(v.speed, 'g', -1, 64) + "×")
 		c.videoRestart()
+	case "v:nextch":
+		if k := chapterAt(v.req.chapters, v.pos); k+1 < len(v.req.chapters) {
+			c.videoSeek(v.req.chapters[k+1].Start)
+			c.toastVideo(v.req.chapters[k+1].Title)
+		}
 	case "v:flip":
 		cfg := pbSettingsNow()
 		cfg.Flip = !cfg.Flip
@@ -1786,6 +2029,9 @@ func (c *console) videoOverlay() []*ovPart {
 			rx -= w + 20
 		}
 		pill("v:flip", "⟲")
+		if !loading && len(v.req.chapters) > 1 {
+			pill("v:nextch", "Next Chapter")
+		}
 		if !loading {
 			pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
 			pill("v:speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×")
@@ -1844,6 +2090,22 @@ func (c *console) videoOverlay() []*ovPart {
 			if st := engine.shownStatus(j); st.Size > 0 {
 				w := int(float64(tr.Dx()) * float64(st.Done) / float64(st.Size))
 				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, tr.Min.X+max(w, 14), tr.Max.Y), 7, color.RGBA{255, 255, 255, 110})
+			}
+		}
+		if dur > 0 && len(v.req.chapters) > 1 { // chapters: a gap in the line where each starts
+			for _, ch := range v.req.chapters[1:] {
+				if ch.Start > 0 && ch.Start < dur {
+					x := tr.Min.X + int(float64(tr.Dx())*ch.Start/dur)
+					for yy := tr.Min.Y; yy < tr.Max.Y; yy++ {
+						for xx := x - 3; xx < x+3; xx++ {
+							bot.img.SetRGBA(xx, yy, color.RGBA{})
+						}
+					}
+				}
+			}
+			if k := chapterAt(v.req.chapters, pos); k >= 0 {
+				name := v.req.chapters[k].Title
+				ovText(bot.img, f.callout, 90+ui.TextWidth(f.headline, clockText(pos))+40, 124, clip(f.callout, name, W/2), false)
 			}
 		}
 		if dur > 0 {

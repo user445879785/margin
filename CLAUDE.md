@@ -1114,6 +1114,29 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       first there, the others keep their times relative to it; they stay ready for more pastes
       until Cancel. Every duplicate/paste/delete offers Undo. planTapHook in workTap takes those
       taps first. Test: work_dup_test.go. **Not yet verified on the tablet.**
+- [x] **YouTube + Podcasts in Playbox, Dynamic Island** (2026-12-03, youtube_data.go, youtube.go,
+      podcast_data.go, podcasts.go, listen.go; docs/MARGIN-BACKLOG.md batch 4). Playbox pills: Films ·
+      YouTube · Podcasts · Library · Add-ons · Settings; the search pill searches the tab on show.
+      YouTube through yt-dlp in Alpine (`python3 /usr/local/bin/yt-dlp`, fetched from GitHub
+      releases, again when 7 days old or on a "retired" error; `--js-runtimes quickjs`, proxy
+      127.0.0.1:3128; first use installs python3 + quickjs with apk). No sign-in: channels followed
+      locally (/data/condor/playbox/youtube.json: channels, topics, per-channel speed, history,
+      files); Home rows From my channels, Continue watching, Trending, one per typed topic; Shorts
+      (<=60 s) hidden. Format: H.264 <=480p + m4a, 360p fallback when frames drop; googlevideo
+      fetched by the relay in 10 MB ranges (/r ua= chunk=1). SponsorBlock by hash prefix
+      (sponsor, selfpromo, interaction, intro; skipped once in a segment's first 2 s). Captions:
+      own + automatic (rolling VTT cues de-duplicated). Downloads to Movies/YouTube (via Alpine's
+      /var/tmp/margin-yt). Podcasts: Apple's search (iTunes API), RSS + chapters (podcast:chapters,
+      Podlove), follow, new episodes listed (refresh 30 min), per-show speed and skip intro,
+      downloads to Podcasts/ deleted once played, video podcasts play as video
+      (/data/condor/playbox/podcasts.json). Listening (audio only, keeps going screen off, volume
+      keys = volume then): speed 0.5-3x (atempo chain), skip silences (time kept right: srcClock),
+      -15/+30 s, sleep timer, chapters, Up Next (queue.json). Dynamic Island: while something plays
+      the Playbox tab button becomes cover + title + play/pause (isl:play toggles, elsewhere opens
+      Now Playing); only the tab band is redrawn. Background saves go through laterWrite (one
+      writer per file, newest wins). Tests: youtube_test.go (yt-dlp faked by runYtdlpHook).
+      **Not yet run on the tablet** (no YouTube/iTunes/SponsorBlock access from the build session).
+      Known: TestWeekCalendarEndless fails on main too on some dates (not this batch).
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

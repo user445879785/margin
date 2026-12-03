@@ -161,7 +161,23 @@ func (c *console) viewKeyOf() string {
 		if pb.sel != nil {
 			sel = fmt.Sprintf("%p|%d", pb.sel, pb.sel.season)
 		}
-		k = fmt.Sprintf("playbox|%s|%s|%s|%v", pb.view, pb.query, sel, pb.libEdit)
+		if pb.view == "nowplaying" { // it moves every second
+			return ""
+		}
+		yt, pc := "", ""
+		if pb.view == "youtube" {
+			if c.yt.sel != nil {
+				yt = "v:" + c.yt.sel.v.ID
+			}
+			yt += fmt.Sprintf("|%s|%s|%v", c.yt.channel, c.yt.query, c.yt.editing)
+		}
+		if pb.view == "podcasts" {
+			if c.pc.ep != nil {
+				pc = "e:" + c.pc.ep.key()
+			}
+			pc += fmt.Sprintf("|%s|%s|%d", c.pc.show, c.pc.query, c.pc.limit)
+		}
+		k = fmt.Sprintf("playbox|%s|%s|%s|%v|%s|%s", pb.view, pb.query, sel, pb.libEdit, yt, pc)
 	case modeBrowser:
 		br := &c.br
 		if br.typing || br.loading != "" {
