@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bufio"
 	"context"
 	"crypto/sha256"
@@ -17,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,7 +32,10 @@ import (
 
 const (
 	ytdlpPath = "/usr/local/bin/yt-dlp" // inside Alpine
-	ytdlpURL  = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
+	// ytdlpDir: the same yt-dlp unpacked, so Python keeps its compiled modules (__pycache__)
+	// instead of compiling all of yt-dlp from the zip at every start (many seconds on the Atom).
+	ytdlpDir = "/usr/local/lib/margin-ytdlp"
+	ytdlpURL = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp"
 )
 
 // ytVideo is a video in a list or on its page.
@@ -186,30 +191,104 @@ func ensureYtdlp(say func(string)) error {
 	if say == nil {
 		say = func(string) {}
 	}
-	var pkgs []string
-	if _, err := os.Stat(alpineRoot + "/usr/bin/python3"); err != nil {
-		pkgs = append(pkgs, "python3")
-	}
-	if _, err := os.Stat(alpineRoot + "/usr/bin/qjs"); err != nil {
-		pkgs = append(pkgs, "quickjs")
-	}
-	if len(pkgs) > 0 {
-		say("Installing " + strings.Join(pkgs, " and ") + " for YouTube (once)…")
-		out, err := apkOut(append([]string{"apk", "add"}, pkgs...)...)
-		log.Printf("youtube: apk add %v: %v %s", pkgs, err, lastLines(string(out), 3))
-		if _, err := os.Stat(alpineRoot + "/usr/bin/python3"); err != nil {
+	// One package at a time: QuickJS missing from a mirror mustn't stop Python.
+	for _, pkg := range []struct{ name, file string }{{"python3", "/usr/bin/python3"}, {"quickjs", "/usr/bin/qjs"}} {
+		if _, err := os.Stat(alpineRoot + pkg.file); err == nil {
+			continue
+		}
+		say("Installing " + pkg.name + " for YouTube (once)…")
+		ytSetupNote.Store("Installing " + pkg.name + " (once)…")
+		out, err := apkOut("apk", "add", pkg.name)
+		log.Printf("youtube: apk add %s: %v %s", pkg.name, err, lastLines(string(out), 3))
+		if _, err := os.Stat(alpineRoot + pkg.file); err != nil && pkg.name == "python3" {
 			return fmt.Errorf("Couldn't install Python for YouTube. Is Wi-Fi on? %s", lastLines(string(out), 1))
 		}
 	}
 	st, err := os.Stat(alpineRoot + ytdlpPath)
 	if err == nil && time.Since(st.ModTime()) < 7*24*time.Hour {
+		if !ytdlpUnpacked() {
+			unpackYtdlp()
+		}
 		return nil
 	}
 	say("Getting yt-dlp (once, about 3 MB)…")
+	ytSetupNote.Store("Getting yt-dlp (about 3 MB)…")
+	defer ytSetupNote.Store("")
 	if err := fetchYtdlp(); err != nil && st == nil {
 		return fmt.Errorf("Couldn't get yt-dlp: %v", shortErr(err))
 	}
 	return nil
+}
+
+// ytSetupNote is what the setup is doing now, shown on the YouTube page.
+var ytSetupNote atomic.Value
+
+func ytdlpUnpacked() bool {
+	a, err1 := os.Stat(alpineRoot + ytdlpDir + "/yt_dlp/__init__.py")
+	z, err2 := os.Stat(alpineRoot + ytdlpPath)
+	return err1 == nil && err2 == nil && !a.ModTime().Before(z.ModTime().Add(-time.Minute))
+}
+
+// unpackYtdlp unpacks the yt-dlp zip next to it, then has Python compile it once in the
+// background, so every later start reads compiled modules. The zip stays as the fallback.
+func unpackYtdlp() {
+	zr, err := zip.OpenReader(alpineRoot + ytdlpPath) // the zip after its #! line: Go finds it
+	if err != nil {
+		log.Printf("youtube: unpack yt-dlp: %v", err)
+		return
+	}
+	defer zr.Close()
+	dst := alpineRoot + ytdlpDir
+	tmp := dst + ".new"
+	os.RemoveAll(tmp)
+	for _, f := range zr.File {
+		name := filepath.Clean(f.Name)
+		if strings.HasPrefix(name, "..") || filepath.IsAbs(name) || f.FileInfo().IsDir() {
+			continue
+		}
+		p := filepath.Join(tmp, name)
+		os.MkdirAll(filepath.Dir(p), 0o755)
+		r, err := f.Open()
+		if err != nil {
+			log.Printf("youtube: unpack yt-dlp: %v", err)
+			os.RemoveAll(tmp)
+			return
+		}
+		w, err := os.Create(p)
+		if err == nil {
+			_, err = io.Copy(w, r)
+			if cerr := w.Close(); err == nil {
+				err = cerr
+			}
+		}
+		r.Close()
+		if err != nil {
+			log.Printf("youtube: unpack yt-dlp: %v", err)
+			os.RemoveAll(tmp)
+			return
+		}
+	}
+	os.RemoveAll(dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		log.Printf("youtube: unpack yt-dlp: %v", err)
+		return
+	}
+	log.Printf("youtube: yt-dlp unpacked (%d files)", len(zr.File))
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+		defer cancel()
+		t0 := time.Now()
+		err := alpineCtxCmd(ctx, "/usr/bin/python3", "-m", "compileall", "-q", ytdlpDir).Run()
+		log.Printf("youtube: yt-dlp compiled in %.0f s (%v)", time.Since(t0).Seconds(), err)
+	}()
+}
+
+// ytdlpMain is what Python runs: the unpacked yt-dlp, else the zip.
+func ytdlpMain() string {
+	if ytdlpUnpacked() {
+		return ytdlpDir + "/__main__.py"
+	}
+	return ytdlpPath
 }
 
 // fetchYtdlp downloads the newest yt-dlp over the one there (kept if the download fails).
@@ -237,7 +316,11 @@ func fetchYtdlp() error {
 		return err
 	}
 	log.Printf("youtube: yt-dlp fetched (%d KB)", n>>10)
-	return os.Rename(tmp, dst)
+	if err := os.Rename(tmp, dst); err != nil {
+		return err
+	}
+	unpackYtdlp()
+	return nil
 }
 
 // ytdlpRetired: an error that a newer yt-dlp usually fixes (YouTube changed something).
@@ -253,7 +336,9 @@ func ytdlpRetired(msg string) bool {
 
 // ytdlpArgs are the options every run takes.
 func ytdlpArgs() []string {
-	args := []string{ytdlpPath, "--no-warnings", "--ignore-config", "--no-cache-dir", "--socket-timeout", "20"}
+	// yt-dlp's cache is kept (/root/.cache/yt-dlp): it holds YouTube's player code and the
+	// answers QuickJS worked out, which are slow to get again on the Atom.
+	args := []string{ytdlpMain(), "--no-warnings", "--ignore-config", "--socket-timeout", "20"}
 	if proxyAddr != "" {
 		args = append(args, "--proxy", "http://"+proxyAddr)
 	}
@@ -363,6 +448,13 @@ func parseFlat(b []byte) ([]ytVideo, error) {
 
 // ytSearch asks YouTube for videos matching q.
 func ytSearch(ctx context.Context, q string, n int) ([]ytVideo, error) {
+	if ytiBase != "" {
+		vs, err := ytiSearch(ctx, q, false)
+		if err == nil && len(vs) > 0 {
+			return vs, nil
+		}
+		log.Printf("youtube: search through the web API: %v (%d): trying yt-dlp", err, len(vs))
+	}
 	out, err := runYtdlp(ctx, "-J", "--flat-playlist", fmt.Sprintf("ytsearch%d:%s", n, q))
 	if err != nil {
 		return nil, err
@@ -372,6 +464,12 @@ func ytSearch(ctx context.Context, q string, n int) ([]ytVideo, error) {
 
 // ytTrending: YouTube's trending page; when YouTube has none, the most watched of this week.
 func ytTrending(ctx context.Context) ([]ytVideo, error) {
+	if ytiBase != "" { // most viewed this week (YouTube has no trending page any more)
+		vs, err := ytiPost(ctx, "search", map[string]any{"query": "popular", "params": "CAMSBAgDEAE="})
+		if err == nil && len(vs) > 0 {
+			return vs, nil
+		}
+	}
 	out, err := runYtdlp(ctx, "-J", "--flat-playlist", "--playlist-end", "30", "https://www.youtube.com/feed/trending")
 	if err == nil {
 		if vs, perr := parseFlat(out); perr == nil && len(vs) > 0 {
@@ -386,8 +484,50 @@ func ytTrending(ctx context.Context) ([]ytVideo, error) {
 	return parseFlat(out)
 }
 
+// ytRelated: what YouTube recommends next to a video (its "Up next"); without the web API, a
+// search for the video's title.
+func ytRelated(ctx context.Context, id, title string) ([]ytVideo, error) {
+	if ytiBase != "" {
+		vs, err := ytiRelated(ctx, id)
+		if err == nil && len(vs) > 0 {
+			return vs, nil
+		}
+		log.Printf("youtube: related through the web API: %v (%d): searching", err, len(vs))
+	}
+	vs, err := ytSearch(ctx, title, 20)
+	out := vs[:0]
+	for _, v := range vs {
+		if v.ID != id {
+			out = append(out, v)
+		}
+	}
+	return out, err
+}
+
+// ytLongSearch: videos over 20 minutes on a subject (for learning rows).
+func ytLongSearch(ctx context.Context, q string) ([]ytVideo, error) {
+	if ytiBase != "" {
+		if vs, err := ytiSearch(ctx, q, true); err == nil && len(vs) > 0 {
+			return vs, nil
+		}
+	}
+	return ytSearch(ctx, q, 20)
+}
+
 // ytChannelVideos lists a channel's newest videos (its Videos tab: no Shorts).
 func ytChannelVideos(ctx context.Context, channelID string, n int) ([]ytVideo, error) {
+	if ytiBase != "" {
+		vs, err := ytiChannel(ctx, channelID)
+		if err == nil && len(vs) > 0 {
+			for i := range vs {
+				if vs[i].ChannelID == "" {
+					vs[i].ChannelID = channelID
+				}
+			}
+			return vs[:min(len(vs), n)], nil
+		}
+		log.Printf("youtube: channel through the web API: %v (%d): trying yt-dlp", err, len(vs))
+	}
 	out, err := runYtdlp(ctx, "-J", "--flat-playlist", "--playlist-end", strconv.Itoa(n),
 		"https://www.youtube.com/channel/"+channelID+"/videos")
 	if err != nil {

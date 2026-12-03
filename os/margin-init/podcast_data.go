@@ -32,6 +32,8 @@ type pcShow struct {
 	Art       string  `json:"art,omitempty"`
 	Speed     float64 `json:"speed,omitempty"`     // 0 = 1x
 	SkipIntro int     `json:"skipIntro,omitempty"` // seconds skipped at the start of each episode
+	Genre     string  `json:"genre,omitempty"`     // Apple's main genre (For You uses it)
+	GenreID   string  `json:"genreId,omitempty"`
 }
 
 type pcEpisode struct {
@@ -83,11 +85,13 @@ func pcSearch(ctx context.Context, q string) ([]pcShow, error) {
 func parseITunes(r io.Reader) ([]pcShow, error) {
 	var res struct {
 		Results []struct {
-			Name   string `json:"collectionName"`
-			Artist string `json:"artistName"`
-			Feed   string `json:"feedUrl"`
-			Art600 string `json:"artworkUrl600"`
-			Art100 string `json:"artworkUrl100"`
+			Name   string   `json:"collectionName"`
+			Artist string   `json:"artistName"`
+			Feed   string   `json:"feedUrl"`
+			Art600 string   `json:"artworkUrl600"`
+			Art100 string   `json:"artworkUrl100"`
+			Genre  string   `json:"primaryGenreName"`
+			IDs    []string `json:"genreIds"`
 		} `json:"results"`
 	}
 	if err := json.NewDecoder(r).Decode(&res); err != nil {
@@ -102,7 +106,14 @@ func parseITunes(r io.Reader) ([]pcShow, error) {
 		if art == "" {
 			art = x.Art100
 		}
-		out = append(out, pcShow{Feed: x.Feed, Title: x.Name, Author: x.Artist, Art: art})
+		s := pcShow{Feed: x.Feed, Title: x.Name, Author: x.Artist, Art: art, Genre: x.Genre}
+		for _, id := range x.IDs {
+			if id != "26" { // 26 = "Podcasts" itself
+				s.GenreID = id
+				break
+			}
+		}
+		out = append(out, s)
 	}
 	return out, nil
 }
@@ -295,6 +306,7 @@ type pcStore struct {
 	Places map[string]pcPlace   `json:"places,omitempty"` // by pcEpisode.key
 	Files  map[string]pcFile    `json:"files,omitempty"`  // downloaded episodes, by key
 	Feeds  map[string]pcFeedRec `json:"feeds,omitempty"`  // the last read of each followed feed
+	Charts map[string]pcChart   `json:"charts,omitempty"` // For You's rows, by key (podcast_charts.go)
 }
 
 type pcFile struct {

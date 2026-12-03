@@ -198,7 +198,7 @@ func (c *console) pageTouch(p TouchPoint) {
 		if c.page == nil {
 			return
 		}
-		if c.composerTap(p.X, p.Y) { // the new to-do's day, time, priority, Add
+		if c.composerTap(p.X, p.Y) || c.suggestTap(p.X, p.Y) { // the new to-do's day, time, priority, Add; a suggestion
 			sc.drag = false
 			return
 		}

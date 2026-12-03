@@ -62,6 +62,16 @@ slow came from breaking one of these rules. Measure on the PC (`go test -bench`,
    in a field draws only the text's strip of the bar above the keyboard, from a kept picture of
    the bar without its text (typebar.go, `typeBarCache`); the composer the same
    (`composerTitle`). Never redraw a whole page for a key.
+   **Search fields too (2026-12-03, the user had to ask twice):** a field typed on a page
+   (Playbox's YouTube/podcast search, any `pbField`) echoes only its own rectangle on the
+   page and the screen (`fieldEcho`), and a field in `typingQuiet()` never redraws the page
+   while typing: results/rows/covers arriving meanwhile wait for the end of typing
+   (`pbRedrawSoon` skips). Suggestions go into their own strip over the type bar
+   (suggest.go), fetched 150 ms after the last key in the background, only the strip
+   redrawn. Background arrivals use `pbRedrawSoon` (yielding), page drawings call
+   `drawCheck` per cover (`pbCover`) so a finger stops them. Every new typed field: do the
+   same from the start, without being asked. Test it like `TestSearchTypingDrawsOnlyTheField`
+   (`c.pageGen` unchanged by keys and by the pause).
 2. **Anything that follows the finger runs in a frame loop, never per touch event.** Moves only
    record where the finger is; one goroutine draws the latest position once per vertical blank
    (`waitVsync`), skipping the moves in between. Drawing each move in turn makes the picture

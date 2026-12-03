@@ -286,14 +286,19 @@ func playboxTestData(t *testing.T) {
 	playboxDir = t.TempDir()
 	oldYt, oldPc, oldQ := ytData, pcData, upNext
 	ytData, pcData, upNext = &ytStore{}, &pcStore{}, &upNextList{}
-	oldHook := runYtdlpHook
+	oldHook, oldYti, oldSugg, oldCharts := runYtdlpHook, ytiBase, suggestHook, appleChartsBase
+	ytiBase = "" // the web API is off unless a test serves it
+	appleChartsBase = "http://127.0.0.1:1"
 	t.Cleanup(func() {
-		for i := 0; i < 500 && ytPending.Load() > 0; i++ { // the background rows finish first
+		for i := 0; i < 500 && (ytPending.Load() > 0 || pcPending.Load() > 0); i++ { // the background rows finish first
 			time.Sleep(10 * time.Millisecond)
 		}
 		drawMu.Lock()
 		defer drawMu.Unlock()
 		playboxDir, ytData, pcData, upNext, runYtdlpHook = old, oldYt, oldPc, oldQ, oldHook
+		ytiBase, suggestHook, appleChartsBase = oldYti, oldSugg, oldCharts
+		ytMem = map[string]ytList{}
+		ytTried, pcTried = map[string]time.Time{}, map[string]time.Time{}
 	})
 }
 
@@ -425,6 +430,7 @@ func TestPodcastsTabAndListening(t *testing.T) {
 	c.tapID("pb:pc:epback")
 	c.tapID("pb:pc:back")
 	c.tapID("pb:pc:clear")
+	c.tapID("pb:pc:tab:mine")
 	c.showPage()
 	shot(t, c, "pc-home")
 	// Listening: Now Playing, the island in the tab bar.

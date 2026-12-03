@@ -94,6 +94,7 @@ func (c *console) drawTypeBar() {
 	c.tbar = typeBarCache{key, cloneAt(img), image.Rect(r.Min.X+r.Dy()/2-8, r.Min.Y+6, r.Max.X-r.Dy()/2+8, r.Max.Y-6)}
 	c.typeBarText(img, text)
 	c.s.blitRGBA(img, 0, y0)
+	c.drawSuggest()
 }
 
 // typeBarText draws the text being typed into the bar's picture img.
@@ -147,11 +148,21 @@ func (c *console) fieldTyped() {
 		return
 	}
 	c.drawTypedText()
+	c.fieldEcho()
 	c.s.Flush()
 	c.typeGen++
-	if c.composing() {
+	if c.composing() || c.typingQuiet() {
 		return
 	}
+	c.pageLater()
+}
+
+// pageLater draws the page again once typing pauses, in a way a key stops (yielding), so a
+// key never waits for a page. Results that arrive while typing come here too, never straight
+// to showPage (2026-12-03, user: YouTube's search typing slow: "use the same tech as the
+// terminal"). Caller holds drawMu.
+func (c *console) pageLater() {
+	c.typeGen++
 	gen, tries := c.typeGen, 0
 	var try func()
 	try = func() {

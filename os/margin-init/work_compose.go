@@ -42,6 +42,9 @@ func (c *console) typeBarHeight() int {
 	if c.composing() {
 		return composerH
 	}
+	if c.suggesting() {
+		return typeBarH + suggestH
+	}
 	return typeBarH
 }
 

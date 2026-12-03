@@ -7,6 +7,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"margin-init/ui"
@@ -32,6 +33,7 @@ type pcUI struct {
 	gets      map[string]*httpDownload // downloads, by episode key
 	refreshAt time.Time                // followed feeds last read
 	limit     int                      // episodes shown on a show's page
+	tab       string                   // "" (For You) or "mine"
 	backY     int
 }
 
@@ -83,14 +85,14 @@ func (c *console) pcRefresh() {
 		defer drawMu.Unlock()
 		delete(c.pc.loading, "refresh")
 		if got > 0 && c.pb.view == "podcasts" {
-			c.pbRedraw()
+			c.pbRedrawSoon()
 		}
 	}()
 }
 
 // pcPage is the Podcasts tab: an episode, a show, or the tab's own page.
 func (c *console) pcPage() *page {
-	c.pc.shows, c.pc.eps = c.pc.shows[:0], c.pc.eps[:0]
+	c.pc.shows, c.pc.eps = nil, nil
 	if c.pc.loading == nil {
 		c.pc.loading, c.pc.errs = map[string]bool{}, map[string]string{}
 	}
@@ -112,7 +114,7 @@ func (c *console) pcPage() *page {
 			files = append(files, fl)
 		}
 	})
-	h := marginTabsH + 900 + len(c.pc.results)*200 + len(news)*170 + len(files)*170 + 600
+	h := marginTabsH + 1100 + len(c.pc.results)*200 + len(news)*170 + len(files)*170 + (len(pcGenres)+6)*480 + 600
 	img := canvas(w, max(h, c.viewH()))
 	ui.Fill(img, img.Rect, apBG)
 	p := &page{img: img}
@@ -142,44 +144,33 @@ func (c *console) pcPage() *page {
 		}
 		return p
 	}
-	// Your shows: artwork in a row that slides.
-	apText(img, f.title, mx, y+56, apLabel, "Your Shows")
-	y += 84
-	if len(shows) == 0 {
-		y = drawParagraphs(img, f.callout, "Search for a show above and follow it: its new episodes show here.", mx, y+40, w-2*mx, 44, y+200, apSecondary) + 40
-	} else {
-		const art, gap = 240, 26
-		band := image.Rect(0, y-10, w, y+art+90)
-		ids := make([]string, len(shows))
-		for i, s := range shows {
-			ids[i] = c.pcShowID(s)
-		}
-		paint := func(im *image.RGBA) {
-			ui.Fill(im, image.Rect(im.Rect.Min.X, band.Min.Y, im.Rect.Max.X, band.Max.Y), apBG)
-			off := c.rowOffset("pb:pcrow:shows")
-			var btns []button
-			for k, s := range shows {
-				x := mx + k*(art+gap) - off
-				if x+art+40 < im.Rect.Min.X || x-40 > im.Rect.Max.X {
-					continue
-				}
-				r := image.Rect(x, y, x+art, y+art)
-				shadowRect(im, r)
-				c.drawCover(im, r, &storeItem{key: s.Feed, title: s.Title, author: s.Author, cover: s.Art})
-				apText(im, f.caption, x, r.Max.Y+38, apLabel, clip(f.caption, s.Title, art))
-				btns = append(btns, button{ids[k], image.Rect(x, y, x+art, r.Max.Y+50)})
-			}
-			p.setRowButtons("pb:pcrow:shows", btns)
-		}
-		paint(img)
-		p.addRow("pb:pcrow:shows", band, 2*mx+len(shows)*(art+gap)-gap, paint)
-		rr := &p.rows[len(p.rows)-1]
-		rr.covers = map[string]bool{}
-		for _, s := range shows {
-			rr.covers[s.Art] = true
-		}
-		y += art + 100
+	tab := c.pc.tab
+	if tab == "" {
+		tab = "foryou"
 	}
+	segmented(p, image.Rect(mx, y, w-mx, y+76), []string{"pb:pc:tab:foryou", "pb:pc:tab:mine"},
+		[]string{"For You", "Your Podcasts"}, "pb:pc:tab:"+tab, apBG, apLabel)
+	y += 110
+	if tab == "foryou" {
+		pcFillGenres(func() {
+			drawMu.Lock()
+			defer drawMu.Unlock()
+			if c.pb.view == "podcasts" {
+				c.pbRedrawSoon()
+			}
+		})
+		for _, k := range pcForYouKeys() {
+			c.pcNeed(k.key)
+			list, _ := pcChartNow(k.key)
+			note := "Loading…"
+			if e := c.pc.errs["chart:"+k.key]; e != "" && len(list) == 0 {
+				note = "Couldn't load: " + e
+			}
+			y = c.pcShowsRow(p, "pb:pcrow:"+k.key, k.title, y, list, note)
+		}
+		return p
+	}
+	y = c.pcShowsRow(p, "pb:pcrow:shows", "Your Shows", y, shows, "Follow a show (from For You or a search): its new episodes show here.")
 	if len(shows) > 0 {
 		apText(img, f.title, mx, y+56, apLabel, "New Episodes")
 		y += 90
@@ -205,6 +196,95 @@ func (c *console) pcPage() *page {
 	return p
 }
 
+// pcShowsRow is a titled row of show artwork that slides sideways. Returns the y under it.
+func (c *console) pcShowsRow(p *page, id, title string, y int, shows []pcShow, note string) int {
+	f := apple()
+	w, mx := c.s.W, pageGutter
+	apText(p.img, f.title, mx, y+56, apLabel, clip(f.title, title, w-2*mx))
+	y += 84
+	if len(shows) == 0 {
+		return drawParagraphs(p.img, f.callout, note, mx, y+40, w-2*mx, 44, y+200, apSecondary) + 40
+	}
+	const art, gap = 240, 26
+	band := image.Rect(0, y-10, w, y+art+130)
+	ids := make([]string, len(shows))
+	for i, s := range shows {
+		ids[i] = c.pcShowID(s)
+	}
+	paint := func(im *image.RGBA) {
+		ui.Fill(im, image.Rect(im.Rect.Min.X, band.Min.Y, im.Rect.Max.X, band.Max.Y), apBG)
+		off := c.rowOffset(id)
+		var btns []button
+		for k, s := range shows {
+			x := mx + k*(art+gap) - off
+			if x+art+40 < im.Rect.Min.X || x-40 > im.Rect.Max.X {
+				continue
+			}
+			r := image.Rect(x, y, x+art, y+art)
+			shadowRect(im, r)
+			c.pbCover(im, r, &storeItem{key: s.Feed, title: s.Title, author: s.Author, cover: s.Art})
+			apText(im, f.captionBold, x, r.Max.Y+38, apLabel, clip(f.captionBold, s.Title, art))
+			apText(im, f.caption, x, r.Max.Y+74, apSecondary, clip(f.caption, s.Author, art))
+			btns = append(btns, button{ids[k], image.Rect(x, y, x+art, r.Max.Y+90)})
+		}
+		p.setRowButtons(id, btns)
+	}
+	paint(p.img)
+	p.addRow(id, band, 2*mx+len(shows)*(art+gap)-gap, paint)
+	rr := &p.rows[len(p.rows)-1]
+	rr.covers = map[string]bool{}
+	for _, s := range shows {
+		rr.covers[s.Art] = true
+	}
+	return y + art + 140
+}
+
+// pcNeed loads a chart in the background if it's missing or a day old (3 at a time).
+// Caller holds drawMu.
+func (c *console) pcNeed(key string) {
+	lk := "chart:" + key
+	if c.pc.loading[lk] {
+		return
+	}
+	if _, stale := pcChartNow(key); !stale {
+		return
+	}
+	if c.pc.errs[lk] != "" && time.Since(pcTried[key]) < 2*time.Minute {
+		return
+	}
+	c.pc.loading[lk] = true
+	pcTried[key] = time.Now()
+	pcPending.Add(1)
+	go func() {
+		defer pcPending.Add(-1)
+		pcSlots <- struct{}{}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		shows, err := pcFetchChart(ctx, key)
+		cancel()
+		<-pcSlots
+		if err == nil && len(shows) > 0 {
+			pcSetChart(key, shows)
+		}
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		delete(c.pc.loading, lk)
+		if err != nil {
+			c.pc.errs[lk] = shortErr(err)
+		} else {
+			delete(c.pc.errs, lk)
+		}
+		if c.pb.view == "podcasts" {
+			c.pbRedrawSoon()
+		}
+	}()
+}
+
+var (
+	pcSlots   = make(chan struct{}, 3)
+	pcTried   = map[string]time.Time{} // under drawMu
+	pcPending atomic.Int32             // charts asked and not answered (tests wait for 0)
+)
+
 func (c *console) pcDownloadRows(p *page, y *int) {
 	for key, d := range c.pc.gets {
 		if !d.running() {
@@ -221,7 +301,7 @@ func (c *console) pcShowRow(p *page, s pcShow, y int) int {
 	w, mx := c.s.W, pageGutter
 	ar := image.Rect(mx, y, mx+170, y+170)
 	shadowRect(p.img, ar)
-	c.drawCover(p.img, ar, &storeItem{key: s.Feed, title: s.Title, author: s.Author, cover: s.Art})
+	c.pbCover(p.img, ar, &storeItem{key: s.Feed, title: s.Title, author: s.Author, cover: s.Art})
 	tx := ar.Max.X + 30
 	for i, l := range wrapText(f.headline, s.Title, w-mx-tx) {
 		if i == 2 {
@@ -244,7 +324,7 @@ func (c *console) pcEpisodeRow(p *page, e pcEpisode, y int, withShow bool) int {
 	x := mx
 	if withShow {
 		ar := image.Rect(mx, y+10, mx+120, y+130)
-		c.drawCover(img, ar, &storeItem{key: e.Feed, title: e.Show, cover: e.Art})
+		c.pbCover(img, ar, &storeItem{key: e.Feed, title: e.Show, cover: e.Art})
 		x = ar.Max.X + 26
 	}
 	right := w - mx - 130
@@ -322,7 +402,7 @@ func (c *console) pcLoadFeed(feed string) {
 			c.pc.errs[feed] = shortErr(err)
 		}
 		if c.pc.show == feed {
-			c.pbRedraw()
+			c.pbRedrawSoon()
 		}
 	}()
 }
@@ -353,7 +433,7 @@ func (c *console) pcShowPage() *page {
 	y += 100
 	ar := image.Rect(mx, y, mx+360, y+360)
 	shadow(img, ar, radiusCard, 0.15)
-	c.drawCover(img, ar, &storeItem{key: feed, title: sh.Title, author: sh.Author, cover: sh.Art})
+	c.pbCover(img, ar, &storeItem{key: feed, title: sh.Title, author: sh.Author, cover: sh.Art})
 	tx := ar.Max.X + 40
 	ty := y + 50
 	for i, l := range wrapText(f.title, sh.Title, w-mx-tx) {
@@ -437,7 +517,7 @@ func (c *console) pcEpisodePage() *page {
 	y += 100
 	ar := image.Rect(mx, y, mx+260, y+260)
 	shadow(img, ar, radiusCard, 0.15)
-	c.drawCover(img, ar, &storeItem{key: e.Feed, title: e.Show, cover: e.Art})
+	c.pbCover(img, ar, &storeItem{key: e.Feed, title: e.Show, cover: e.Art})
 	tx := ar.Max.X + 36
 	apText(img, f.callout, tx, y+40, apSecondary, clip(f.callout, e.Show, w-mx-tx))
 	ty := y + 96
@@ -586,7 +666,7 @@ func (c *console) pcDownload(e pcEpisode) {
 		drawMu.Lock()
 		defer drawMu.Unlock()
 		if c.pb.view == "podcasts" {
-			c.pbRedraw()
+			c.pbRedrawSoon()
 		}
 	}, pcDownloadsDir(), func(path string) {
 		pcData.do(func() {
@@ -612,6 +692,13 @@ func (c *console) pcTap(id string) bool {
 		return pc.eps[i], true
 	}
 	switch {
+	case strings.HasPrefix(id, "pb:pc:tab:"):
+		pc.tab = strings.TrimPrefix(id, "pb:pc:tab:")
+		if pc.tab == "foryou" {
+			pc.tab = ""
+		}
+		c.setScroll(modePlaybox, 0)
+		c.showPage()
 	case strings.HasPrefix(id, "pb:pc:s:"):
 		i, _ := strconv.Atoi(strings.TrimPrefix(id, "pb:pc:s:"))
 		if i >= 0 && i < len(pc.shows) {
@@ -776,6 +863,6 @@ func (c *console) pcSearchNow(q string) {
 			pc.searchErr = shortErr(err)
 		}
 		pc.results = res
-		c.pbRedraw()
+		c.pbRedrawSoon()
 	}()
 }

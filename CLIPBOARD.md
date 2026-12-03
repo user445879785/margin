@@ -8,6 +8,17 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## YouTube: why it doesn't load
+```send
+echo "--- tools"; which python3 qjs; python3 --version 2>&1; ls /usr/local/lib/margin-ytdlp 2>&1 | head -3
+python3 /usr/local/lib/margin-ytdlp/__main__.py --version 2>&1 | tail -2
+echo "--- web API search"
+curl -s -m 20 -o /tmp/yt.json -w "HTTP %{http_code} %{time_total}s %{size_download} bytes\n" -x http://127.0.0.1:3128 -H "Content-Type: application/json" -d '{"context":{"client":{"clientName":"WEB","clientVersion":"2.20251120.01.00","hl":"en","gl":"US"}},"query":"go tutorial","params":"EgIQAQ=="}' "https://www.youtube.com/youtubei/v1/search?prettyPrint=false"
+grep -o '"videoId":"[^"]*"' /tmp/yt.json | head -3
+echo "--- suggestions"; curl -s -m 10 -x http://127.0.0.1:3128 "https://suggestqueries-clients6.youtube.com/complete/search?client=youtube&ds=yt&q=go" | head -c 300; echo
+echo "--- init.log"; grep -i -E "youtube|yt-dlp|podcasts" /proc/1/root/data/condor/init.log | tail -25
+```
+
 ## Soma: food and habits, tablet vs phone
 ```send
 /proc/1/root/data/condor/condor-init soma-check food

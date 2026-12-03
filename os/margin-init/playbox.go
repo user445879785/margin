@@ -44,17 +44,26 @@ type pbUI struct {
 	searchMemo  map[string][]pbSection // finished searches, so typing back or repeating is instant
 	gen         int                    // bumped by each load: late answers to replaced loads are dropped: late answers to replaced loads are dropped
 	typing      bool
-	field       string // "search", "addonurl", "addonfind"
-	editing     string
-	addonURL    string
-	addonFind   string
-	sel         *pbDetail
-	items       []metaItem // the posters on the page, by button number
-	libEdit     bool
-	msg         string
-	soundTest   string
-	installing  bool // the video player (ffmpeg) is being installed
-	httpDL      map[string]*httpDownload
+	// the field being typed into, as drawn on the page (fieldEcho redraws it alone)
+	fieldPage                    *page
+	fieldID, fieldHint, fieldVal string
+	fieldR                       image.Rectangle
+	fieldSearch                  bool
+	sugg                         []string // suggestions for what's typed (suggest.go)
+	suggFor                      string
+	suggR                        []suggChip
+	suggGen                      int
+	field                        string // "search", "addonurl", "addonfind"
+	editing                      string
+	addonURL                     string
+	addonFind                    string
+	sel                          *pbDetail
+	items                        []metaItem // the posters on the page, by button number
+	libEdit                      bool
+	msg                          string
+	soundTest                    string
+	installing                   bool // the video player (ffmpeg) is being installed
+	httpDL                       map[string]*httpDownload
 }
 
 // pbDetail is a film's or series' page.
@@ -154,13 +163,75 @@ func (c *console) posterSize() (w, h, gap int) {
 // pbRedraw shows the Playbox page again if it's on screen (an answer came in). Caller holds
 // drawMu.
 func (c *console) pbRedraw() {
-	if c.mode == modePlaybox && c.screenOn && !c.locked && (!c.pb.typing || c.pb.field == "search") {
-		c.showPage()
-		if c.pb.typing { // keep the typed text bar above the keyboard
-			c.drawTypeBar()
-			c.s.Flush()
+	if c.mode != modePlaybox || !c.screenOn || c.locked {
+		return
+	}
+	if c.pb.typing { // never a whole page under a typing finger: once typing pauses
+		if c.pb.field == "search" {
+			c.pageLater()
+		}
+		return
+	}
+	c.showPage()
+}
+
+// pbRedrawSoon is pbRedraw for things that arrive by themselves (rows loaded, covers): drawn
+// in a way a touch stops, and drawn again when the tablet is left alone if one did.
+func (c *console) pbRedrawSoon() {
+	if c.mode != modePlaybox || !c.screenOn || c.locked {
+		return
+	}
+	if c.pb.typing { // shown when the typing ends, or once it pauses for a field that shows results
+		if !c.typingQuiet() {
+			c.pageLater()
+		}
+		return
+	}
+	tabs, pg := c.tabsOn, c.page
+	if !yielding(c.showPage) {
+		c.tabsOn, c.page = tabs, pg
+		c.pageLater()
+	}
+}
+
+// typingQuiet: fields whose page needn't be drawn again while typing (the field itself is
+// echoed in place, fieldEcho; results come when the search runs). Caller holds drawMu.
+func (c *console) typingQuiet() bool {
+	if c.mode != modePlaybox || !c.pb.typing {
+		return false
+	}
+	switch c.pb.field {
+	case "ytsearch", "pcsearch", "yttopic":
+		return true
+	}
+	return false
+}
+
+// fieldEcho draws the field being typed into, in place on the page and on the screen: only
+// its rectangle (the terminal's way: only what changed). Caller holds drawMu.
+func (c *console) fieldEcho() {
+	pb := &c.pb
+	if c.mode != modePlaybox || !pb.typing || pb.fieldPage == nil || pb.fieldPage != c.page || pb.fieldID != pb.field {
+		return
+	}
+	p, r := c.page, pb.fieldR
+	saved := p.buttons
+	c.pbField(p, pb.fieldID, pb.fieldHint, pb.fieldVal, r, pb.fieldSearch)
+	p.buttons = saved
+	if t := &c.sc.turn; t.page == p && t.gen == c.pageGen {
+		for y := max(r.Min.Y, 0); y < min(r.Max.Y, len(t.done)); y++ {
+			t.done[y] = false
 		}
 	}
+	sy := 0
+	if p.img.Rect.Dy() > c.viewH() && r.Min.Y >= p.header {
+		sy = c.scrollY()
+	}
+	top := c.barH + r.Min.Y - sy
+	if r.Min.Y >= p.header && top < c.barH+p.header || top+r.Dy() > c.pageBottom() {
+		return // not wholly on screen: shown when the page is drawn next
+	}
+	c.s.blitRGBA(p.img.SubImage(r).(*image.RGBA), r.Min.X, top)
 }
 
 // discoverSources are Discover's rows: Cinemeta's four, then every installed add-on's
@@ -594,7 +665,23 @@ func langName(l string) string {
 
 // --- pages ---------------------------------------------------------------------------------
 
+// playboxPage draws Playbox's page. A drawing a touch stops (yielding, drawCheck in the
+// covers) leaves the buttons of the page on screen as they were: the lists their numbers point
+// into are put back.
 func (c *console) playboxPage() *page {
+	items, yv, ps, pe := c.pb.items, c.yt.items, c.pc.shows, c.pc.eps
+	done := false
+	defer func() {
+		if !done {
+			c.pb.items, c.yt.items, c.pc.shows, c.pc.eps = items, yv, ps, pe
+		}
+	}()
+	p := c.playboxPageDraw()
+	done = true
+	return p
+}
+
+func (c *console) playboxPageDraw() *page {
 	pb := &c.pb
 	if pb.view == "" {
 		pb.view = "discover"
@@ -615,7 +702,7 @@ func (c *console) playboxPage() *page {
 		defer drawMu.Unlock()
 		c.pbRedraw()
 	}
-	pb.items = pb.items[:0]
+	pb.items = nil                                 // fresh: the page on screen keeps its own until this one is done
 	pbClientOnce.Do(func() { go engine.client() }) // started early, never while the screen waits
 	if pb.sel != nil {
 		if pb.sel.episode != "" {
@@ -709,7 +796,7 @@ func (c *console) pbRow(p *page, id, title string, y int, items []metaItem) int 
 // drawPoster draws a poster with its rating, as Playbox's cards.
 func (c *console) drawPoster(img *image.RGBA, r image.Rectangle, it metaItem) {
 	shadowRect(img, r)
-	c.drawCover(img, r, posterItem(it))
+	c.pbCover(img, r, posterItem(it))
 	if it.IMDbRating != "" && r.Dx() >= 140 {
 		f := apple()
 		label := "★ " + it.IMDbRating
@@ -723,6 +810,11 @@ func (c *console) drawPoster(img *image.RGBA, r image.Rectangle, it metaItem) {
 // pbField draws a text field (a search, an address) and registers it.
 func (c *console) pbField(p *page, id, placeholder, value string, r image.Rectangle, search bool) {
 	f := apple()
+	if c.pb.typing && c.pb.field == id { // kept, so a key redraws just this field (fieldEcho)
+		c.pb.fieldPage, c.pb.fieldID, c.pb.fieldR = p, id, r
+		c.pb.fieldHint, c.pb.fieldVal, c.pb.fieldSearch = placeholder, value, search
+	}
+	ui.Fill(p.img, r, apBG)
 	ui.RoundRect(p.img, r, r.Dy()/2, apCard2)
 	x := r.Min.X + 30
 	if search {
@@ -1071,7 +1163,7 @@ func (c *console) pbEpisodePage() *page {
 			copy(img.Pix[img.PixOffset(tr.Min.X, tr.Min.Y+k):][:4*tr.Dx()], cv.Pix[k*cv.Stride:][:4*tr.Dx()])
 		}
 	} else {
-		c.drawCover(img, tr, posterItem(it))
+		c.pbCover(img, tr, posterItem(it))
 	}
 	x, tw := tr.Max.X+40, w-mx-(tr.Max.X+40)
 	y := tr.Min.Y + 40
@@ -2124,16 +2216,8 @@ func (c *console) pbKey(b []byte) {
 		return
 	}
 	c.fieldTyped()
-	if pb.field == "pcsearch" { // podcasts: as you type, after a pause (Apple answers fast)
-		q := pb.editing
-		time.AfterFunc(600*time.Millisecond, func() {
-			drawMu.Lock()
-			defer drawMu.Unlock()
-			if pb.typing && pb.field == "pcsearch" && pb.editing == q && len([]rune(strings.TrimSpace(q))) >= 2 && q != c.pc.query {
-				c.pcSearchNow(q)
-				c.pbRedraw()
-			}
-		})
+	if pb.field == "pcsearch" || pb.field == "ytsearch" { // suggestions, in their strip only
+		c.suggestSoon()
 	}
 	if pb.field == "search" { // search as you type, after a pause (Playbox waits 350 ms)
 		q := pb.editing
@@ -2153,6 +2237,7 @@ func (c *console) pbDone(enter bool) {
 	pb := &c.pb
 	text := strings.TrimSpace(pb.editing)
 	pb.typing, pb.editing = false, ""
+	pb.sugg, pb.suggR, pb.fieldPage = nil, nil, nil
 	c.skb.visible = false
 	switch pb.field {
 	case "search":
@@ -2337,4 +2422,10 @@ func (c *console) pbDropWarm(d *pbDetail) {
 		engine.stopPlay(d.warm)
 		d.warm = nil
 	}
+}
+
+// pbCover draws a cover in Playbox's pages; a drawing that a touch may stop stops here.
+func (c *console) pbCover(img *image.RGBA, r image.Rectangle, it *storeItem) {
+	drawCheck()
+	c.drawCover(img, r, it)
 }

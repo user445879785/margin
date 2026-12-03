@@ -1172,6 +1172,22 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       writer per file, newest wins). Tests: youtube_test.go (yt-dlp faked by runYtdlpHook).
       **Not yet run on the tablet** (no YouTube/iTunes/SponsorBlock access from the build session).
       Known: TestWeekCalendarEndless fails on main too on some dates (not this batch).
+- [x] **YouTube lists without Python, For You on YouTube and Podcasts, instant search typing**
+      (2026-12-03, youtube_api.go, podcast_charts.go, suggest.go; user: "YouTube isn't loading nor
+      searching, typing is slow, use the terminal's tech; podcasts have no recommendations, YouTube
+      neither"). Lists (search, channels, related, popular) come from YouTube's own web API
+      (InnerTube WEB client, POST youtubei/v1/search|browse|next; token walk keeps YouTube's order,
+      Shorts and premieres skipped); yt-dlp is only the fallback and for playing/downloads. yt-dlp is
+      unpacked into /usr/local/lib/margin-ytdlp (python keeps its .pyc), its cache kept, python3 and
+      quickjs installed one by one with progress on the page (ytSetupNote). YouTube: For You ·
+      Following · Library; For You = Continue, "Because You Watched X" (YouTube's Up next for the
+      last 3 channels), new from channels, topics, Popular This Week (search sorted by views, this
+      week), long explainers. Podcasts: For You · Your Podcasts; For You = "Because You Follow X ·
+      Genre" (genres of followed shows; missing ones filled from Apple's search), Top Shows (Apple's
+      chart), 15 genre charts (iTunes), kept a day in podcasts.json, 3 loads at a time. Typing: see
+      SKILL.md §5.1 (fieldEcho, typingQuiet, suggestion strip). Tests: youtube_api_test.go.
+      **Not yet run on the tablet** (no YouTube/Apple access from the build session); if YouTube
+      still fails, Clipboard "YouTube: why it doesn't load".
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

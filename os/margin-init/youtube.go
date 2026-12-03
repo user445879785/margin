@@ -34,6 +34,9 @@ type ytUI struct {
 	gets      map[string]*ytGet // downloads, by video id
 	editing   bool              // the topics can be removed
 	from      string            // the view a video's page was opened from
+	tab       string            // "" (For You), "following", "library"
+	sugg      []string          // YouTube's suggestions for what's being typed
+	suggFor   string            // the text they're for
 }
 
 type ytPageState struct {
@@ -54,6 +57,10 @@ func ytMaxAge(key string) time.Duration {
 		return time.Hour
 	case key == "trending":
 		return 3 * time.Hour
+	case strings.HasPrefix(key, "rel:"):
+		return 12 * time.Hour
+	case strings.HasPrefix(key, "long:"):
+		return 24 * time.Hour
 	}
 	return 6 * time.Hour
 }
@@ -67,7 +74,8 @@ func ytListNow(key string) ([]ytVideo, bool) {
 	return l.Videos, !ok || time.Since(l.At) > ytMaxAge(key)
 }
 
-// ytLoads is the one worker asking yt-dlp, in order (two at once would crawl on the Atom).
+// ytLoads feeds the workers asking YouTube, in order: 3 at once (the web API is one request
+// each; yt-dlp, the fallback, is slower but rarely needed).
 var ytLoads = make(chan ytJob, 64)
 
 type ytJob struct {
@@ -91,6 +99,11 @@ func ytWorker() {
 			vs, err = ytChannelVideos(ctx, strings.TrimPrefix(key, "ch:"), 20)
 		case strings.HasPrefix(key, "topic:"):
 			vs, err = ytSearch(ctx, strings.TrimPrefix(key, "topic:"), 20)
+		case strings.HasPrefix(key, "long:"):
+			vs, err = ytLongSearch(ctx, strings.TrimPrefix(key, "long:"))
+		case strings.HasPrefix(key, "rel:"):
+			id, title, _ := strings.Cut(strings.TrimPrefix(key, "rel:"), "|")
+			vs, err = ytRelated(ctx, id, title)
 		}
 		cancel()
 		drawMu.Lock()
@@ -107,7 +120,7 @@ func ytWorker() {
 			}
 		}
 		if c.pb.view == "youtube" {
-			c.pbRedraw()
+			c.pbRedrawSoon()
 		}
 		drawMu.Unlock()
 		ytPending.Add(-1)
@@ -132,7 +145,9 @@ func (c *console) ytNeed(key string) {
 	}
 	select {
 	case ytWorkerOnce <- struct{}{}:
-		go ytWorker()
+		for range 3 {
+			go ytWorker()
+		}
 	default:
 	}
 	ytPending.Add(1)
@@ -208,7 +223,7 @@ const ytCardW, ytCardH = 440, 248 // a video's card in a row (16:9)
 // ytThumb draws a video's picture with its length in a corner and how much was watched.
 func (c *console) ytThumb(img *image.RGBA, r image.Rectangle, v ytVideo) {
 	shadowRect(img, r)
-	c.drawCover(img, r, &storeItem{key: v.ID, title: v.Title, author: v.Channel, cover: v.thumb()})
+	c.pbCover(img, r, &storeItem{key: v.ID, title: v.Title, author: v.Channel, cover: v.thumb()})
 	f := apple()
 	if d := ytDur(v.Duration); d != "" {
 		w := ui.TextWidth(f.captionBold, d) + 20
@@ -334,7 +349,7 @@ func continueWatching() []ytVideo {
 
 // ytPage is the YouTube tab: a video's page, a channel's, or the rows.
 func (c *console) ytPage() *page {
-	c.yt.items = c.yt.items[:0]
+	c.yt.items = nil
 	if c.yt.loading == nil {
 		c.yt.loading, c.yt.errs = map[string]bool{}, map[string]string{}
 	}
@@ -353,7 +368,7 @@ func (c *console) ytPage() *page {
 		topics = append(topics, ytData.Topics...)
 		chs = append(chs, ytData.Channels...)
 	})
-	h := marginTabsH + 600 + (4+len(topics))*(ytCardH+260) + len(c.yt.results)*255 + 600
+	h := marginTabsH + 900 + (12+len(topics)+len(chs))*(ytCardH+260) + len(c.yt.results)*255 + 600
 	img := canvas(w, max(h, c.viewH()))
 	ui.Fill(img, img.Rect, apBG)
 	p := &page{img: img}
@@ -384,83 +399,152 @@ func (c *console) ytPage() *page {
 		return p
 	}
 	if !ytdlpReady() && c.yt.errs["setup"] != "" {
-		apText(img, f.title, mx, y+60, apLabel, "YouTube Isn't Ready")
+		apText(img, f.title, mx, y+60, apLabel, "Videos Can't Play Yet")
 		y = drawParagraphs(img, f.callout, c.yt.errs["setup"], mx, y+100, w-2*mx, 44, y+400, apSecondary) + 30
+	} else if n, _ := ytSetupNote.Load().(string); n != "" {
+		apText(img, f.callout, mx, y+40, apSecondary, n+" Videos play once it's done.")
+		y += 80
 	}
-	mine, busy := c.fromMyChannels()
-	note := "Follow channels from a video's page: their new videos show here."
-	if len(chs) > 0 {
-		note = "Loading your channels…"
-		if !busy {
-			note = "No videos yet."
-		}
+	tab := c.yt.tab
+	if tab == "" {
+		tab = "foryou"
 	}
-	y = c.ytRow(p, "pb:ytrow:mine", "From My Channels", y, mine, note)
-	if len(chs) > 0 { // the channels, as capsules to open each
-		x := mx
-		for _, ch := range chs {
-			bw := min(ui.TextWidth(f.callout, ch.Name)+50, w-2*mx)
-			if x+bw > w-mx {
-				x, y = mx, y+84
+	segmented(p, image.Rect(mx, y, w-mx, y+76), []string{"pb:yt:tab:foryou", "pb:yt:tab:following", "pb:yt:tab:library"},
+		[]string{"For You", "Following", "Library"}, "pb:yt:tab:"+tab, apBG, apLabel)
+	y += 110
+	switch tab {
+	case "following":
+		mine, busy := c.fromMyChannels()
+		note := "Follow channels from a video's page: their new videos show here."
+		if len(chs) > 0 {
+			note = "Loading your channels…"
+			if !busy {
+				note = "No videos yet."
 			}
-			r := image.Rect(x, y, x+bw, y+68)
-			ui.RoundRect(img, r, 34, apCard2)
-			apTextCenter(img, f.callout, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, apLabel, clip(f.callout, ch.Name, bw-40))
-			p.buttons = append(p.buttons, button{"pb:yt:ch:" + ch.ID, r})
-			x += bw + 14
 		}
-		y += 110
-	}
-	if cw := continueWatching(); len(cw) > 0 {
-		y = c.ytRow(p, "pb:ytrow:cw", "Continue Watching", y, cw, "")
-	}
-	c.ytNeed("trending")
-	tv, _ := ytListNow("trending")
-	tnote := "Loading…"
-	if e := c.yt.errs["trending"]; e != "" && len(tv) == 0 {
-		tnote = "Couldn't load: " + e
-	}
-	y = c.ytRow(p, "pb:ytrow:trending", "Trending", y, tv, tnote)
-	for _, t := range topics {
-		key := "topic:" + t
-		c.ytNeed(key)
-		vs, _ := ytListNow(key)
-		n := "Loading…"
-		if e := c.yt.errs[key]; e != "" && len(vs) == 0 {
-			n = "Couldn't load: " + e
+		y = c.ytRow(p, "pb:ytrow:mine", "Newest", y, mine, note)
+		y = c.ytChannelCapsules(p, chs, y)
+		for _, ch := range chs {
+			y = c.ytKeyRow(p, "ch:"+ch.ID, ch.Name, y)
 		}
-		top := y
-		y = c.ytRow(p, "pb:ytrow:t:"+t, t, y, vs, n)
-		if c.yt.editing {
-			xr := image.Rect(w-mx-170, top+10, w-mx, top+76)
-			ui.RoundRect(img, xr, 33, apRed)
-			apTextCenter(img, f.callout, (xr.Min.X+xr.Max.X)/2, (xr.Min.Y+xr.Max.Y)/2, rgb(0xffffff), "Remove")
-			p.buttons = append([]button{{"pb:yt:rmtopic:" + t, xr}}, p.buttons...)
+	case "library":
+		if cw := continueWatching(); len(cw) > 0 {
+			y = c.ytRow(p, "pb:ytrow:cw", "Continue Watching", y, cw, "")
 		}
-	}
-	// Add a topic: typed; it becomes a row of its own.
-	if c.pb.typing && c.pb.field == "yttopic" {
-		c.pbField(p, "yttopic", "A topic, e.g. French B2", "", image.Rect(mx, y+20, w-mx, y+110), false)
-		y += 140
-	} else {
-		r := image.Rect(mx, y+20, mx+340, y+110)
-		ui.RoundRect(img, r, 45, apCard2)
-		apTextCenter(img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, apBlue, "+ Add a Topic")
-		p.buttons = append(p.buttons, button{"pb:type:yttopic", r})
-		if len(topics) > 0 {
-			r2 := image.Rect(r.Max.X+20, y+20, r.Max.X+300, y+110)
-			ui.RoundRect(img, r2, 45, apCard2)
-			apTextCenter(img, f.headline, (r2.Min.X+r2.Max.X)/2, (r2.Min.Y+r2.Max.Y)/2, apBlue, map[bool]string{true: "Done", false: "Edit Topics"}[c.yt.editing])
-			p.buttons = append(p.buttons, button{"pb:yt:edit", r2})
+		var hist []ytVideo
+		ytData.do(func() { hist = append(hist, ytData.History...) })
+		y = c.ytRow(p, "pb:ytrow:hist", "History", y, hist[:min(len(hist), 30)], "Videos you watch show here.")
+		y = c.ytChannelCapsules(p, chs, y)
+	default: // For You: what YouTube recommends next to what was watched, then subjects
+		if cw := continueWatching(); len(cw) > 0 {
+			y = c.ytRow(p, "pb:ytrow:cw", "Continue Watching", y, cw, "")
 		}
-		y += 140
-	}
-	var hist []ytVideo
-	ytData.do(func() { hist = append(hist, ytData.History...) })
-	if len(hist) > 0 {
-		y = c.ytRow(p, "pb:ytrow:hist", "History", y, hist[:min(len(hist), 30)], "")
+		for _, v := range ytBecause(3) {
+			y = c.ytKeyRow(p, "rel:"+v.ID+"|"+v.Title, "Because You Watched "+v.Title, y)
+		}
+		if len(chs) > 0 {
+			mine, _ := c.fromMyChannels()
+			if len(mine) > 0 {
+				y = c.ytRow(p, "pb:ytrow:mine", "New From Your Channels", y, mine[:min(len(mine), 15)], "")
+			}
+		}
+		for _, t := range topics {
+			top := y
+			y = c.ytKeyRow(p, "topic:"+t, t, y)
+			if c.yt.editing {
+				xr := image.Rect(w-mx-170, top+10, w-mx, top+76)
+				ui.RoundRect(img, xr, 33, apRed)
+				apTextCenter(img, f.callout, (xr.Min.X+xr.Max.X)/2, (xr.Min.Y+xr.Max.Y)/2, rgb(0xffffff), "Remove")
+				p.buttons = append([]button{{"pb:yt:rmtopic:" + t, xr}}, p.buttons...)
+			}
+		}
+		// Add a topic: typed; it becomes a row of its own.
+		if c.pb.typing && c.pb.field == "yttopic" {
+			c.pbField(p, "yttopic", "A topic, e.g. French B2", "", image.Rect(mx, y+20, w-mx, y+110), false)
+			y += 140
+		} else {
+			r := image.Rect(mx, y+20, mx+340, y+110)
+			ui.RoundRect(img, r, 45, apCard2)
+			apTextCenter(img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, apBlue, "+ Add a Topic")
+			p.buttons = append(p.buttons, button{"pb:type:yttopic", r})
+			if len(topics) > 0 {
+				r2 := image.Rect(r.Max.X+20, y+20, r.Max.X+300, y+110)
+				ui.RoundRect(img, r2, 45, apCard2)
+				apTextCenter(img, f.headline, (r2.Min.X+r2.Max.X)/2, (r2.Min.Y+r2.Max.Y)/2, apBlue, map[bool]string{true: "Done", false: "Edit Topics"}[c.yt.editing])
+				p.buttons = append(p.buttons, button{"pb:yt:edit", r2})
+			}
+			y += 140
+		}
+		for _, st := range ytStarters {
+			y = c.ytKeyRow(p, st.key, st.title, y)
+		}
 	}
 	return p
+}
+
+// ytStarters: subjects For You always offers after the user's own rows (learning first: the
+// user watches YouTube mostly to learn, long videos).
+var ytStarters = []struct{ key, title string }{
+	{"trending", "Popular This Week"},
+	{"long:documentary explained", "Learn Something"},
+	{"long:science explained", "Science"},
+	{"long:history documentary", "History"},
+	{"long:technology explained", "Technology"},
+	{"long:learn a language", "Languages"},
+}
+
+// ytBecause: the newest distinct videos watched (they seed "Because You Watched").
+func ytBecause(n int) []ytVideo {
+	var hist []ytVideo
+	ytData.do(func() { hist = append(hist, ytData.History...) })
+	var out []ytVideo
+	seenCh := map[string]bool{}
+	for _, v := range hist {
+		if len(out) == n {
+			break
+		}
+		if v.ID == "" || v.Title == "" || (v.ChannelID != "" && seenCh[v.ChannelID]) {
+			continue
+		}
+		seenCh[v.ChannelID] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// ytKeyRow is a row of a kind the worker loads (ytNeed), with its loading or error note.
+func (c *console) ytKeyRow(p *page, key, title string, y int) int {
+	c.ytNeed(key)
+	vs, _ := ytListNow(key)
+	n := "Loading…"
+	if e := c.yt.errs[key]; e != "" && len(vs) == 0 {
+		n = "Couldn't load: " + e
+	} else if !c.yt.loading[key] && len(vs) == 0 {
+		n = "Nothing here yet."
+	}
+	return c.ytRow(p, "pb:ytrow:"+key, title, y, vs, n)
+}
+
+// ytChannelCapsules lists the followed channels as capsules, each opening its page.
+func (c *console) ytChannelCapsules(p *page, chs []ytChannel, y int) int {
+	if len(chs) == 0 {
+		return y
+	}
+	f := apple()
+	w, mx := c.s.W, pageGutter
+	x := mx
+	for _, ch := range chs {
+		bw := min(ui.TextWidth(f.callout, ch.Name)+50, w-2*mx)
+		if x+bw > w-mx {
+			x, y = mx, y+84
+		}
+		r := image.Rect(x, y, x+bw, y+68)
+		ui.RoundRect(p.img, r, 34, apCard2)
+		apTextCenter(p.img, f.callout, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, apLabel, clip(f.callout, ch.Name, bw-40))
+		p.buttons = append(p.buttons, button{"pb:yt:ch:" + ch.ID, r})
+		x += bw + 14
+	}
+	return y + 110
 }
 
 // ytDownloadRows shows the videos being saved, each with its progress.
@@ -511,7 +595,7 @@ func (c *console) ytOpen(v ytVideo) {
 			}
 		}
 		if c.yt.sel == st {
-			c.pbRedraw()
+			c.pbRedrawSoon()
 		}
 	}()
 }
@@ -538,7 +622,7 @@ func (c *console) ytVideoPage() *page {
 	y += 90
 	tr := image.Rect(mx, y, w-mx, y+(w-2*mx)*9/16)
 	shadow(img, tr, radiusCard, 0.15)
-	c.drawCover(img, tr, &storeItem{key: v.ID, title: v.Title, author: v.Channel, cover: v.bigThumb()})
+	c.pbCover(img, tr, &storeItem{key: v.ID, title: v.Title, author: v.Channel, cover: v.bigThumb()})
 	p.buttons = append(p.buttons, button{"pb:yt:play", tr})
 	y = tr.Max.Y + 60
 	tl := wrapText(f.title, v.Title, w-2*mx)
@@ -804,6 +888,13 @@ func (c *console) ytTap(id string) bool {
 		return yt.sel.v, true
 	}
 	switch {
+	case strings.HasPrefix(id, "pb:yt:tab:"):
+		yt.tab = strings.TrimPrefix(id, "pb:yt:tab:")
+		if yt.tab == "foryou" {
+			yt.tab = ""
+		}
+		c.setScroll(modePlaybox, 0)
+		c.showPage()
 	case strings.HasPrefix(id, "pb:yt:v:"):
 		i, _ := strconv.Atoi(strings.TrimPrefix(id, "pb:yt:v:"))
 		if i >= 0 && i < len(yt.items) {
@@ -911,7 +1002,7 @@ func (c *console) ytTap(id string) bool {
 			drawMu.Lock()
 			defer drawMu.Unlock()
 			if c.pb.view == "youtube" {
-				c.pbRedraw()
+				c.pbRedrawSoon()
 			}
 		})
 		c.toastMsg("Downloading to Movies/YouTube")
@@ -962,7 +1053,7 @@ func (c *console) ytSearchNow(q string) {
 			}
 		}
 		yt.results = vs
-		c.pbRedraw()
+		c.pbRedrawSoon()
 	}()
 }
 
@@ -989,7 +1080,7 @@ func (c *console) ytSetup() {
 			delete(c.yt.errs, "setup")
 		}
 		if c.pb.view == "youtube" {
-			c.pbRedraw()
+			c.pbRedrawSoon()
 		}
 	}()
 }
