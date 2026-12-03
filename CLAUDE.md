@@ -1226,7 +1226,10 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       after update; hwplay ran straight from Alpine): no crash, but "couldn't find the player's
       reference count" (scan of 1024 bytes, counts required). Now the whole 4 KB is scanned,
       matched on the back pointer alone (counts printed), and a miss prints every word pointing
-      at readable memory. Not rerun yet. If it plays,
+      at readable memory. **Order 0005 (2026-12-03, after update): it PLAYED: the user watched
+      the 1080p test film on the tablet and called it "soooo smooth"** (details in margin-results
+      bridge/outbox/0005-update-then-video-test.md, branch claude/great-goodall-hxxwyk). The user
+      wants Playbox to play films this way; another session works on Playbox. If it plays,
       next: the torrent stream (fd of the cache file, or a fake "permission" service so http
       works), controls over the layer, and Playbox using it.
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
