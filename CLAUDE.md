@@ -1222,7 +1222,11 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       and /data/condor). Run on Android's side (2324 shell): SurfaceFlinger up, helper written,
       "layer up", then SIGSEGV at 0x3f800008 in refBaseOf, every time: the scan for MediaPlayer's
       RefBase took the float 1.0f (0x3f800000, a default volume) for a weakref_impl pointer.
-      Fixed: candidates are copied through a pipe first (EFAULT = not mapped). Not rerun yet. If it plays,
+      Fixed: candidates are copied through a pipe first (EFAULT = not mapped). Rerun (order 0004,
+      after update; hwplay ran straight from Alpine): no crash, but "couldn't find the player's
+      reference count" (scan of 1024 bytes, counts required). Now the whole 4 KB is scanned,
+      matched on the back pointer alone (counts printed), and a miss prints every word pointing
+      at readable memory. Not rerun yet. If it plays,
       next: the torrent stream (fd of the cache file, or a fake "permission" service so http
       works), controls over the layer, and Playbox using it.
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
@@ -1269,7 +1273,9 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       yet: state.json `running` keeps it, what it did is kept in /root/.margin-bridge/partial/,
       and the next bridge carries on with it in the same conversation (bridgeCarryOn prompt), the
       answer holding both parts; after 3 cuts it's answered "GAVE UP". `/stop` also turns it off.
-      Until the tablet has run `update` once with this, the bridge runs only in the Shell tab.
+      **Verified 2026-12-03** (orders 0003-0004): the tablet's Claude ran `update` detached, Margin
+      restarted, the new bridge started by itself (bridge.log, `margin-bridge status` "on, running")
+      and took the next order.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

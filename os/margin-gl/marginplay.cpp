@@ -85,13 +85,21 @@ static int peek(u32 addr, u32 *w, unsigned n) {
 	if (write(fd[1], (const void *)addr, n * 4) != (long)(n * 4)) return 0;
 	return read(fd[0], w, n * 4) == (long)(n * 4);
 }
-static void *refBaseOf(void *obj, unsigned size) {
+/* The back pointer (mBase == this part) is what identifies it; the counts are only reported
+ * (2026-12-03, order 0004: no match with the counts required and a 1024-byte window). With
+ * show set, every word that points at readable memory is printed, to see the layout. */
+static void *refBaseOf(void *obj, unsigned size, int show) {
 	for (unsigned o = 0; o + 8 <= size; o += 4) {
 		u32 refs = *(u32 *)((char *)obj + o + 4);
 		if (refs < 0x10000 || (refs & 3)) continue;
-		u32 w[3];
-		if (!peek(refs, w, 3)) continue;
-		if (w[2] == (u32)((char *)obj + o) && w[0] == 0x10000000 && w[1] == 0) return (char *)obj + o;
+		u32 w[4];
+		if (!peek(refs, w, 4)) continue;
+		if (show)
+			say("  +%u: %08x -> %08x %08x %08x %08x\n", o + 4, refs, w[0], w[1], w[2], w[3]);
+		else if (w[2] == (u32)((char *)obj + o)) {
+			say("RefBase at +%u: strong %08x weak %08x flags %08x\n", o, w[0], w[1], w[3]);
+			return (char *)obj + o;
+		}
 	}
 	return 0;
 }
@@ -183,8 +191,12 @@ int main(int argc, char **argv) {
 	void *mp = calloc(1, mpSize);
 	long t0 = ms();
 	mpNew(mp);
-	void *rb = refBaseOf(mp, 1024);
-	if (!rb) fail("couldn't find the player's reference count\n");
+	void *rb = refBaseOf(mp, mpSize, 0);
+	if (!rb) {
+		say("player object at %08x; words pointing at readable memory:\n", (u32)mp);
+		refBaseOf(mp, mpSize, 1);
+		fail("couldn't find the player's reference count\n");
+	}
 	incStrong(rb, mp); /* ours: it lives until we exit */
 	say("player made in %ld ms (RefBase at +%d)\n", ms() - t0, (int)((char *)rb - (char *)mp));
 	int err = setFD(mp, fd, 0, size);
