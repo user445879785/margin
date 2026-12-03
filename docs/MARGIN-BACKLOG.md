@@ -43,3 +43,41 @@ batches**: several items per merge, not one merge per item (the user, 2026-11-01
 9. Habits and the evening check-in are what the user uses most: polish them first among
    Soma's pages (the user picked "the evening check" when asked about planner items).
 10. **Notes app**: Markdown notes, synced with Soma's notes on the phone.
+
+## Batch 4: YouTube + Podcasts in Playbox (the user's 30 answers, 2026-12-03)
+All of it in **one batch** (the user: "All"). Not wanted (asked 2026-12-03): phone-as-keyboard
+(the Clipboard already covers it), read-aloud, landscape two-page reading, charging screen,
+focus timer, screenshots to the phone.
+
+**Placement and look**
+- Tabs at the top of Playbox: Films · Series · YouTube · Podcasts.
+- YouTube and Podcasts use Playbox's own look (cards, rows, player): "the easiest to make".
+
+**YouTube**
+- Used for: search and watch, learning / long videos. No Google sign-in: channels are followed
+  on the tablet (kept in /data/condor/playbox/).
+- First screen = rows: From my channels · Continue watching · Trending · one row per topic the
+  user types (e.g. "French B2").
+- Quality: the smoothest that fits, chosen automatically (prefer smooth over sharp; the Atom
+  decodes small videos best).
+- SponsorBlock: skip sponsor/intro/reminder segments automatically.
+- Shorts hidden everywhere. No comments. No watch limits.
+- Download for offline (a button, like films). "Listen" = sound only, keeps playing with the
+  screen off.
+- Captions: the video's own and YouTube's auto-generated ones (no translation).
+- Speed 0.5x-2x, remembered per channel. History list + resume where stopped.
+
+**Podcasts**
+- Find: search all podcasts (Apple Podcasts' free directory). Video podcasts play as video.
+- New episodes: just listed (New Episodes row), not downloaded by themselves, no badge.
+- Downloaded episodes deleted once played.
+- Speed 0.5x-3x per show, skip silences, skip intro N seconds per show, back 15 s / forward 30 s,
+  sleep timer (15/30/60 min or end of episode, then the tablet sleeps), chapters (list + marks on
+  the timeline; YouTube chapters too), Up Next queue (episodes and YouTube videos). Mostly English.
+
+**While playing (both)**
+- **Dynamic Island**: while something plays, the Playbox button in the tab bar becomes a small
+  thumbnail + short title + play/pause. The play icon toggles pause; a tap elsewhere on it opens
+  the full player.
+- Volume keys change the volume (not brightness) while sound plays with the screen off.
+- Headphones: keep the manual Speaker/Headphones choice (no jack auto-switch).
