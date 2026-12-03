@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Claude bridge: let the cloud Claude direct the tablet's Claude
+```
+margin-bridge
+```
+
 ## Soma: food and habits, tablet vs phone
 ```send
 /proc/1/root/data/condor/condor-init soma-check food

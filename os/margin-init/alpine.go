@@ -70,6 +70,10 @@ const claudeWrapper = "#!/bin/sh\nexec /proc/1/root" + marginHome + "/condor-ini
 
 // publishWrapper is margin-publish: Claude Code (the Claude tab with an account) publishes
 // fixes with it, as the API-key Claude does with its publish_to_github tool.
+// bridgeWrapper is margin-bridge: Claude Code on the tablet takes orders from the results repo
+// (bridge_linux.go).
+const bridgeWrapper = "#!/bin/sh\nexec /proc/1/root" + marginHome + "/condor-init bridge \"$@\"\n"
+
 const publishWrapper = "#!/bin/sh\nexec /proc/1/root" + marginHome + "/condor-init publish \"$@\"\n"
 
 // configureAlpine writes alpineConfig and points apk at plain-http mirrors (packages are
@@ -92,6 +96,8 @@ func configureAlpine() {
 	os.Chmod(alpineRoot+"/usr/local/bin/claude", 0o755)
 	os.WriteFile(alpineRoot+"/usr/local/bin/cbrun", []byte(cbrunScript), 0o755)
 	os.Chmod(alpineRoot+"/usr/local/bin/cbrun", 0o755)
+	os.WriteFile(alpineRoot+"/usr/local/bin/margin-bridge", []byte(bridgeWrapper), 0o755)
+	os.Chmod(alpineRoot+"/usr/local/bin/margin-bridge", 0o755)
 	os.WriteFile(alpineRoot+"/usr/local/bin/margin-publish", []byte(publishWrapper), 0o755)
 	os.Chmod(alpineRoot+"/usr/local/bin/margin-publish", 0o755)
 	repos := alpineRoot + "/etc/apk/repositories"

@@ -80,6 +80,8 @@ func main() {
 			os.Exit(runClaude())
 		case "publish": // margin-init publish "message": margin-publish in Alpine, for Claude Code (claude_code.go)
 			os.Exit(runPublish(os.Args[2:]))
+		case "bridge": // margin-init bridge [--skip-old]: margin-bridge in Alpine, orders for Claude Code (bridge_linux.go)
+			os.Exit(runBridge(os.Args[2:]))
 		case "cbsend": // margin-init cbsend <base>: cbrun sends a Clipboard command's output (github_link.go)
 			if len(os.Args) != 3 {
 				fmt.Fprintln(os.Stderr, "usage: margin-init cbsend <base>")

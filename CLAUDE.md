@@ -1222,6 +1222,20 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       models 2.1.112 knows (Sonnet 4.6 default, Opus 4.7 via /model opus, not checked). Don't fake the version
       (that would get around Anthropic's check). Opus 5.5 on the tablet = API key mode
       (Margin's own client, claude.go).
+- [x] **Claude bridge** (2026-12-03, bridge_linux.go; user: "you give orders to Opus 4.7 on the
+      tablet, it executes"). `margin-bridge` (Shell tab, Clipboard "Claude bridge: ...") polls the
+      private results repo every 8 s: each new `bridge/inbox/<name>.md` (sorted by name; taken as
+      done BEFORE it runs, so never twice) goes to `claude -p --output-format stream-json` (the
+      account sign-in, --model opus by default, acceptEdits + allowed tools, cwd /root/margin-src,
+      one conversation kept across orders: --session-id then --resume; first lines `/new`,
+      `/model <name>`, or `/stop` alone ends the bridge), shown live on the tablet, and the answer
+      (status, turns, final text, every tool call with its result) is written to
+      `bridge/outbox/<same name>.md` (kept in /root/.margin-bridge until sent). **How to direct it
+      from a cloud session:** write an order with `gh api -X PUT
+      repos/user445879785/margin-results/contents/bridge/inbox/NNNN-slug.md -f message=... -f
+      content=$(base64 -w0 file)`, then poll `contents/bridge/outbox/NNNN-slug.md` until it exists.
+      Orders are run with bash as root on the tablet: the repo must stay private.
+      Test: bridge_linux_test.go (fake GitHub + fake Claude Code). **Not yet run on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
