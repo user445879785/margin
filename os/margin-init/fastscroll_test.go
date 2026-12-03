@@ -23,7 +23,7 @@ func fastConsole(t testing.TB) *console {
 			t.Fatal(err)
 		}
 		c.cfg = savedSettings{Brightness: 80, ScreenOff: 5, Motion: 1}
-		backgroundRedraws, homeLoads, turnAhead = false, false, false
+		backgroundRedraws, homeLoads, turnAhead, rowsAhead = false, false, false, false
 	}
 	c.mode = modeWords
 	c.cfg.SmoothScroll = true

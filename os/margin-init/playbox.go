@@ -1010,6 +1010,9 @@ func (c *console) pbEpisodeRow(p *page, ep metaVideo, y int, last bool) int {
 	} else {
 		ui.RoundRect(img, tr, 12, apCard2)
 		iconPlayTriangle(img, (tr.Min.X+tr.Max.X)/2, (tr.Min.Y+tr.Max.Y)/2, 18, apSecondary)
+		if ep.Thumbnail != "" {
+			p.slots = append(p.slots, coverSlot{ep.Thumbnail, tr})
+		}
 	}
 	x, tw := tr.Max.X+28, r.Max.X-tr.Max.X-28-70
 	apText(img, f.headline, x, r.Min.Y+52, apLabel, clip(f.headline, ep.label(), tw))
@@ -1759,22 +1762,14 @@ func (c *console) pbSettingsPage() *page {
 	if cloverviewCard() {
 		outs = append(outs, soundOut{dev: soundHeadphones, name: "Headphones (the jack)"})
 	}
-	calls := 0
+	// Outputs for calls (voice, VoIP, Bluetooth, the modem) aren't listed at all: one tapped
+	// by mistake froze the tablet (2026-12-03), and none of them can play a film.
 	for _, o := range soundOutputs() {
-		if o.call {
-			calls++
-			if !pbShowCallOutputs {
-				continue
-			}
-			o.name += " · for calls"
+		if !o.call {
+			outs = append(outs, o)
 		}
-		outs = append(outs, o)
 	}
-	nrows := len(outs)
-	if calls > 0 {
-		nrows++
-	}
-	rows = groupRows(img, mx, y, gw, nrows, 100)
+	rows = groupRows(img, mx, y, gw, len(outs), 100)
 	for i, o := range outs {
 		r := rows[i]
 		col := apLabel
@@ -1787,20 +1782,8 @@ func (c *console) pbSettingsPage() *page {
 		}
 		p.buttons = append(p.buttons, button{"pb:snd:" + o.dev, r})
 	}
-	if calls > 0 {
-		r := rows[len(rows)-1]
-		label := fmt.Sprintf("Show %d outputs for calls", calls)
-		if pbShowCallOutputs {
-			label = "Hide the outputs for calls"
-		}
-		apText(img, f.body, r.Min.X+30, r.Min.Y+62, apBlue, label)
-		p.buttons = append(p.buttons, button{"pb:sndcalls", r})
-	}
 	y = rows[len(rows)-1].Max.Y
 	msg := "Tap an output: it's chosen and plays a chime. Pick the one you hear."
-	if pbShowCallOutputs {
-		msg = "Outputs for calls (voice, Bluetooth, the modem) can freeze the sound until the tablet restarts."
-	}
 	if pb.soundTest != "" {
 		msg = pb.soundTest
 	}
@@ -2036,6 +2019,9 @@ func (c *console) playboxTap(id string) bool {
 		c.installFFmpeg(nil)
 	case strings.HasPrefix(id, "pb:snd:"):
 		dev := strings.TrimPrefix(id, "pb:snd:")
+		if isCallOutput(dev) {
+			break // never chosen: it would freeze the sound chip
+		}
 		if dev == "" {
 			os.Remove(marginHome + "/sounddev")
 		} else {
@@ -2049,8 +2035,6 @@ func (c *console) playboxTap(id string) bool {
 			pb.soundTest = msg
 			c.pbRedraw()
 		}()
-	case id == "pb:sndcalls":
-		pbShowCallOutputs = !pbShowCallOutputs
 	case id == "pb:soundtest":
 		pb.soundTest = "Playing…"
 		go func() {

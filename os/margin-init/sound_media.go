@@ -44,6 +44,23 @@ var mediaServerPids = func() []int {
 
 var mediaStopOnce sync.Once
 
+// stopMediaServer stops Android's media server now (again, if it came back).
+func stopMediaServer() {
+	if _, err := os.Stat(androidSetprop); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		exec.CommandContext(ctx, androidSetprop, "ctl.stop", "media").Run()
+		cancel()
+	}
+	for i := 0; i < 20 && len(mediaServerPids()) > 0; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	for _, pid := range mediaServerPids() {
+		if p, err := os.FindProcess(pid); err == nil {
+			p.Kill()
+		}
+	}
+}
+
 // stopAndroidMedia stops Android's media server, once. Margin's hook stops only zygote and the
 // boot animation, so the server (init service "media", class main) keeps running, and at boot it
 // opens a stream on the tablet's sound chip (pcmC4D6p) that it prepares but never starts. With

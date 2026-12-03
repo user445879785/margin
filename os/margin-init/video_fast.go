@@ -247,21 +247,23 @@ func currentSoundDev() string {
 		return ""
 	}
 	dev := strings.TrimSpace(string(b))
-	for _, o := range soundOutputs() {
-		if o.dev == dev && o.call && !callOutputsOK() {
-			log.Printf("playbox: sound output %s is for calls: back to automatic", dev)
-			os.Remove(marginHome + "/sounddev")
-			return ""
-		}
+	if isCallOutput(dev) {
+		log.Printf("playbox: sound output %s is for calls: back to automatic", dev)
+		os.Remove(marginHome + "/sounddev")
+		return ""
 	}
 	return dev
 }
 
-// callOutputsOK: the call outputs have been shown on purpose (Settings, "Show call outputs")
-// and one may be chosen.
-func callOutputsOK() bool { return pbShowCallOutputs }
-
-var pbShowCallOutputs bool
+// isCallOutput: dev ("card,device") is an output for calls, which can't play films.
+func isCallOutput(dev string) bool {
+	for _, o := range soundOutputs() {
+		if o.dev == dev && o.call {
+			return true
+		}
+	}
+	return false
+}
 
 // The film's aplay. Asking for a short buffer (-B/-F) keeps the sound in step with the
 // picture, but some sound chips refuse those sizes ("Unable to install hw params") while the

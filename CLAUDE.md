@@ -1114,6 +1114,31 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       first there, the others keep their times relative to it; they stay ready for more pastes
       until Cancel. Every duplicate/paste/delete offers Undo. planTapHook in workTap takes those
       taps first. Test: work_dup_test.go. **Not yet verified on the tablet.**
+- [x] **Playbox and feel fixes (2026-12-03, user's photo + 10 answers).** Photo: "Input/output error"
+      on every film = the old memory-map bug (04538f0): the tablet hadn't run `update` since Nov 8;
+      after `update` films played, but at ~3 fps, and the sound often said "stopped taking sound
+      (stuck)" until another output was picked ("cloverview" plays clear). The user tapped a call
+      output by mistake and the tablet froze (restart: hold power 10-15 s).
+      (1) Call outputs are no longer listed at all, nor accepted (isCallOutput).
+      (2) A stuck sound sets itself up again (sound_recover.go): stuck aplay killed, whatever else
+      holds the chip (a returned mediaserver, an old aplay) stopped, the route set again, a new aplay
+      gets the sound from where it was heard; 2 tries per film, then silent as before. **Bug found by
+      the test:** setPipeSize used f.Fd(), which turns the pipe to blocking mode, so closing it never
+      ended a write blocked on a stuck aplay (the sound pump stayed stuck for good): now
+      SyscallConn().Control. (3) Spinner turns smoothly (60 kept positions a turn, one turn every
+      0.8 s, spinSprite), one frame per vsync; the "Elapsed" clock is its own part redrawn every
+      frame (videoClockPart); a frame ~0.4 ms on the PC. Download numbers still refresh 4x/s (the
+      torrent poller). (4) Sideways rows on screen are painted whole while idle (rowprefetch.go,
+      rowWhole, 40 MB), so the first slide only turns/uploads (it used to paint every cover first:
+      the stall then jump the user saw); a repainted row's strips are dropped (rowRepainted).
+      (5) Episode thumbnails are copied into their slot when they arrive (page.slots, paintArrived)
+      instead of redrawing the whole series page; covers load 5 at a time (was 3).
+      (6) Logs for what's still unknown: "playbox: picture ... (decoded N, ...) ... ffmpeg busy N%,
+      download ..." every 10 s (CPU-bound vs download-bound), "touch: pressed look shown N after
+      the touch", "touch: tap on X took N". Clipboard "Playbox: slow picture, sound, slow taps".
+      Not fixed yet: the 3 fps (wait for that log) and slow button presses (same).
+      TestWeekCalendarEndless fails on main too (date-dependent, wk:plannav:0 missing).
+      **Not yet verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

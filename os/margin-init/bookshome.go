@@ -417,7 +417,7 @@ func (c *console) coverLoaded(url string) {
 				c.drawLock()
 			}
 		})
-	case c.mode == modeBooksHome || c.mode == modePlaybox && c.pb.sel == nil:
+	case c.mode == modeBooksHome || c.mode == modePlaybox:
 		c.coverArrived(url)
 	case c.mode == modeVideo:
 	case c.mode == modeStore:
@@ -498,10 +498,27 @@ func (c *console) paintArrived() {
 			}
 		}
 		if hit {
+			c.rowRepainted(r.id)
 			r.paint(c.page.img)
 			c.pagePainted(r.r.Min.Y, r.r.Max.Y)
 			painted = append(painted, r.r)
 		}
+	}
+	for _, sl := range c.page.slots { // pictures with a place of their own (episode thumbnails)
+		if !arrived[sl.url] {
+			continue
+		}
+		cv := covers.get(sl.url, sl.r.Dx(), sl.r.Dy())
+		if cv == nil {
+			continue
+		}
+		shown[sl.url] = true
+		r := sl.r.Intersect(c.page.img.Rect)
+		for k := 0; k < r.Dy(); k++ {
+			copy(c.page.img.Pix[c.page.img.PixOffset(r.Min.X, r.Min.Y+k):][:4*r.Dx()], cv.Pix[(r.Min.Y-sl.r.Min.Y+k)*cv.Stride+4*(r.Min.X-sl.r.Min.X):][:4*r.Dx()])
+		}
+		c.pagePainted(r.Min.Y, r.Max.Y)
+		painted = append(painted, r)
 	}
 	if len(shown) < len(arrived) { // a cover outside the rows (Continue, a card): all of Home
 		if c.mode == modeBooksHome {
@@ -527,7 +544,7 @@ func (c *console) paintArrived() {
 		}
 		v := r.Intersect(image.Rect(0, sy+hh, c.s.W, sy+c.viewH()))
 		if !v.Empty() {
-			c.s.blitRGBA(c.page.img.SubImage(v).(*image.RGBA), 0, c.barH+v.Min.Y-sy)
+			c.s.blitRGBA(c.page.img.SubImage(v).(*image.RGBA), v.Min.X, c.barH+v.Min.Y-sy)
 		}
 	}
 	if c.sc.gpuOn {

@@ -37,7 +37,9 @@ func TestSoundCallOutputs(t *testing.T) {
 func TestSoundStuckOutputDoesntFreezeFilm(t *testing.T) {
 	old := soundStuckAfter
 	soundStuckAfter = 300 * time.Millisecond
-	t.Cleanup(func() { soundStuckAfter = old })
+	oldTries := soundRecoveries
+	soundRecoveries = 0 // setting the chip up again is TestSoundStuckSetsItselfUpAgain's
+	t.Cleanup(func() { soundStuckAfter, soundRecoveries = old, oldTries })
 	ar, aw, _ := os.Pipe() // the sound's ffmpeg: endless silence
 	go func() {
 		buf := make([]byte, 4096)
@@ -132,5 +134,63 @@ func TestStopAndroidMedia(t *testing.T) {
 	b, _ := os.ReadFile(calls)
 	if string(b) != "ctl.stop media\n" {
 		t.Fatalf("setprop calls: %q", b)
+	}
+}
+
+// A stuck output is set up again by itself, with a fresh aplay that gets the sound from where
+// it was heard: the sound carries on (2026-12-03: picking another output did that by hand).
+func TestSoundStuckSetsItselfUpAgain(t *testing.T) {
+	old := soundStuckAfter
+	soundStuckAfter = 300 * time.Millisecond
+	dir := t.TempDir()
+	starts := dir + "/starts"
+	fake := dir + "/aplay"
+	os.WriteFile(fake, []byte("#!/bin/sh\necho start >> "+starts+"\nexec cat > /dev/null\n"), 0o755)
+	oldRoot, oldAplay := alpineRoot, aplayPath
+	alpineRoot, aplayPath = "", fake
+	t.Cleanup(func() { soundStuckAfter, alpineRoot, aplayPath = old, oldRoot, oldAplay })
+	ar, aw, _ := os.Pipe() // the sound's ffmpeg: endless silence
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			if _, err := aw.Write(buf); err != nil {
+				return
+			}
+		}
+	}()
+	defer aw.Close()
+	pr, pw, _ := os.Pipe() // the first "aplay" never reads: stuck
+	defer pr.Close()
+	setPipeSize(pw, 4096)
+	stuck := exec.Command("sleep", "30")
+	if err := stuck.Start(); err != nil {
+		t.Skip("no sleep:", err)
+	}
+	r := &videoRun{aout: ar, aplayW: pw, aplay: stuck, rate: 24, speed: 1, done: make(chan struct{})}
+	r.cond = sync.NewCond(&r.mu)
+	r.volume.Store(100)
+	r.audio.Store(true)
+	go r.pumpSound()
+	go r.soundWatch()
+	defer r.kill()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		b, _ := os.ReadFile(starts)
+		if len(b) > 0 && r.written.Load() > 2*audioBytesSec {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no new aplay took the sound (started: %q, written %d)", b, r.written.Load())
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !r.audio.Load() {
+		t.Fatal("the sound was dropped instead of set up again")
+	}
+	r.mu.Lock()
+	why, tries := r.soundErr, r.recoverTries
+	r.mu.Unlock()
+	if why != "" || tries != 1 {
+		t.Fatalf("soundErr %q after %d tries", why, tries)
 	}
 }

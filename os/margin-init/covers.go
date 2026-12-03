@@ -89,7 +89,7 @@ var covers = newCoverCache()
 
 func newCoverCache() *coverCache {
 	return &coverCache{imgs: map[coverKey]*list.Element{}, lru: list.New(), pending: map[coverKey]bool{},
-		failed: map[string]*coverFail{}, sem: make(chan struct{}, 3)}
+		failed: map[string]*coverFail{}, sem: make(chan struct{}, 5)}
 }
 
 // waiting: url failed and isn't to be asked for again yet. Caller holds cc.mu.

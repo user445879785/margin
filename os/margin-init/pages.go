@@ -54,6 +54,15 @@ type page struct {
 	swipes  []swipeZone         // where a sideways swipe turns a page (the next week, say)
 	cal     *calView            // the Planner's endless week (work_calweek.go)
 	owned   bool                // img is this page's alone (not a shared canvas): kept as it is
+	slots   []coverSlot         // pictures painted in place when they arrive (paintArrived)
+}
+
+// coverSlot is where a picture still loading goes on a page: when it arrives it's copied
+// there alone, instead of the whole page being drawn again (2026-12-03: a series' episode
+// thumbnails came in one by one, each batch redrawing the tall page).
+type coverSlot struct {
+	url string
+	r   image.Rectangle
 }
 
 func (p *page) hit(x, y int) string {

@@ -43,42 +43,58 @@ func loadingFonts() *loadFonts {
 	return loadFace
 }
 
-// The spinner: 8 spokes as on today's iPhone; the lit one moves a spoke every spinStepEvery
-// (round once a second), and never more than one spoke a redraw, so on a slow redraw it slows
-// down instead of jumping spokes (2026-11-08: on the tablet it jumped ~5 at a time).
+// The spinner (2026-12-03, user: "the spin wheel is slow, it's not rolling fast, the text
+// isn't updating"): 8 spokes as on today's iPhone, fading behind the lit one, turning smoothly
+// (60 positions a turn, one turn every spinTurn) instead of stepping a spoke at a time. Each
+// position is drawn once and kept (spinSprite), so a frame is a copy of the spinner's square
+// and its rows, at the panel's pace.
 const (
 	spinSpokes    = 8
-	spinStepEvery = 125 * time.Millisecond
+	spinPositions = 60
+	spinTurn      = 800 * time.Millisecond
 )
 
-// spinnerStep: the step for wall time now (tests).
-func spinnerStep(now time.Time) int {
-	return int(now.UnixMilli() / spinStepEvery.Milliseconds() % spinSpokes) // 64-bit first: int is 32 bits on the tablet
+// spinNow is the spinner's clock (tests set it).
+var spinNow = time.Now
+
+// spinnerPos is the spinner's position (0..spinPositions-1) at time now: wall time, so a slow
+// redraw shows it where it should be by then.
+func spinnerPos(now time.Time) int {
+	ms := spinTurn.Milliseconds()
+	return int(now.UnixMilli() % ms * spinPositions / ms) // 64-bit first: int is 32 bits on the tablet
 }
 
-// spinNext is the player's lit spoke for the redraw being made: one further once a step's time
-// has passed. Caller holds drawMu.
-func (c *console) spinNext() int {
-	v := c.vid
-	if v == nil {
-		return spinnerStep(time.Now())
+var (
+	spinMu      sync.Mutex
+	spinSprites [2][spinPositions]*image.RGBA // [halo][position]
+)
+
+// spinSprite is the spinner at position pos drawn on a transparent square of side n (kept).
+func spinSprite(pos, n int, halo bool) *image.RGBA {
+	h := 0
+	if halo {
+		h = 1
 	}
-	if now := time.Now(); now.Sub(v.spinAt) >= spinStepEvery {
-		v.spinStep = (v.spinStep + 1) % spinSpokes
-		v.spinAt = now
+	spinMu.Lock()
+	defer spinMu.Unlock()
+	if img := spinSprites[h][pos]; img != nil && img.Rect.Dx() == n {
+		return img
 	}
-	return v.spinStep
+	img := image.NewRGBA(image.Rect(0, 0, n, n))
+	ovSpinner(img, float64(n)/2, float64(n)/2, loadSpin, float64(pos)/spinPositions, halo)
+	spinSprites[h][pos] = img
+	return img
 }
 
-// ovSpinner draws the iOS activity indicator centred on (cx, cy), outer radius r: 8 rounded
-// spokes, the lit one white and the ones behind it fading (iOS: about 1 down to 0.3).
-// halo draws a soft dark edge first, for use over a picture.
-func ovSpinner(img *image.RGBA, cx, cy, r float64, step int, halo bool) {
+// ovSpinner draws the iOS activity indicator centred on (cx, cy), outer radius r, turned by
+// turn (0..1 of a full turn): 8 rounded spokes, the lit one white and the ones behind it
+// fading (iOS: about 1 down to 0.3). halo draws a soft dark edge first, for use over a picture.
+func ovSpinner(img *image.RGBA, cx, cy, r, turn float64, halo bool) {
 	inner, width := r*0.42, r*0.26
-	for i := 0; i < spinSpokes; i++ {
-		behind := (step - i + spinSpokes) % spinSpokes
-		a := 1 - 0.72*float64(behind)/float64(spinSpokes-1)
-		ang := float64(i)*2*math.Pi/spinSpokes - math.Pi/2
+	head := turn*2*math.Pi - math.Pi/2
+	for k := spinSpokes - 1; k >= 0; k-- { // the faintest first
+		a := 1 - 0.72*float64(k)/float64(spinSpokes-1)
+		ang := head - float64(k)*2*math.Pi/spinSpokes // behind the lit one (it turns clockwise)
 		ca, sa := math.Cos(ang), math.Sin(ang)
 		x0, y0 := cx+inner*ca, cy+inner*sa
 		x1, y1 := cx+(r-width/2)*ca, cy+(r-width/2)*sa
@@ -199,9 +215,6 @@ func (c *console) loadingInfo(now time.Time) (status, big string, lines []string
 			add(fmt.Sprintf("Buffering · %s/s · %d connected", humanBytes(st.Speed), st.Peers))
 		}
 	}
-	if v.state != "failed" {
-		add("Elapsed " + elapsedText(now.Sub(v.loadAt)))
-	}
 	small = st.Name
 	if small == "" && v.req.local != "" {
 		small = v.req.local
@@ -217,7 +230,19 @@ func (c *console) videoLoadingParts() []*ovPart {
 		return []*ovPart{p}
 	}
 	sp := c.videoSpinnerPartAt(p.x+p.img.Rect.Dx()/2, p.y+int(loadSpin)+2, true)
-	return []*ovPart{p, sp}
+	return []*ovPart{p, sp, c.videoClockPart()}
+}
+
+// videoClockPart is the loading screen's running clock ("Elapsed 0:07.42"), a part of its own
+// so it's redrawn with the spinner at every frame.
+func (c *console) videoClockPart() *ovPart {
+	v := c.vid
+	lf := loadingFonts()
+	r := v.clockAt
+	p := newOvPart(r.Dx(), r.Dy(), r.Min.X, r.Min.Y)
+	ovTextCenter(p.img, lf.line, r.Dx()/2, r.Dy()/2, "Elapsed "+elapsedText(spinNow().Sub(v.loadAt)))
+	p.clock = true
+	return p.seal()
 }
 
 const loadSpin = 36.0 // the loading spinner's outer radius
@@ -241,7 +266,7 @@ func (c *console) videoLoadingCard() *ovPart {
 	if big != "" {
 		h += 62
 	}
-	h += lineH*len(wrapped) + 40 + 60 + 20
+	h += lineH*(len(wrapped)+1) + 40 + 60 + 20 // +1: the clock's line (videoClockPart)
 	if small != "" {
 		h += 40
 	}
@@ -257,6 +282,10 @@ func (c *console) videoLoadingCard() *ovPart {
 	}
 	for _, l := range wrapped {
 		ovTextCenter(img, lf.line, cx, y+lineH/2, l)
+		y += lineH
+	}
+	if v.state != "failed" { // the clock's line: drawn by itself (videoClockPart)
+		v.clockAt = image.Rect(p.x+20, p.y+y, p.x+pw-20, p.y+y+lineH)
 		y += lineH
 	}
 	if small != "" {
@@ -295,8 +324,7 @@ func (c *console) videoSpinnerPart() *ovPart {
 // with a halo over a picture otherwise.
 func (c *console) videoSpinnerPartAt(cx, cy int, live bool) *ovPart {
 	n := int(2*loadSpin) + 12
-	sp := newOvPart(n, n, cx-n/2, cy-n/2)
-	ovSpinner(sp.img, float64(n)/2, float64(n)/2, loadSpin, c.spinNext(), !live)
+	sp := &ovPart{img: spinSprite(spinnerPos(spinNow()), n, !live), x: cx - n/2, y: cy - n/2}
 	sp.live, sp.spin = live, true
-	return sp.seal()
+	return sp.seal() // (seal only reads the kept picture)
 }

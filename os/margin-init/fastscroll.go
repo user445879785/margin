@@ -267,11 +267,7 @@ func (c *console) cpuStrip(r *hrow) *rowStrip {
 	if r.contentW > rowStripCols || r.r.Dy() > rowStripRows || r.contentW < c.s.W {
 		return nil
 	}
-	img := image.NewRGBA(image.Rect(0, r.r.Min.Y, r.contentW, r.r.Max.Y))
-	saved := c.rowOffset(r.id)
-	c.sc.x[r.id] = 0
-	r.paint(img) // at offset 0 on a picture as wide as the row: every cover
-	c.sc.x[r.id] = saved
+	img := c.rowWhole(r) // every cover, offset 0 (painted ahead when the tablet was idle)
 	h, w := r.r.Dy(), r.contentW
 	n := 4 * h * w
 	if cap(stripBuf) < n {
@@ -562,6 +558,7 @@ func (c *console) cpuSettle(p int) {
 		if c.page.img.Rect.Dy() > c.viewH() {
 			c.scrollFrame(p, false)
 		}
+		c.prefetchRows() // the rows now on screen, painted whole ahead of a slide
 	} else if r := sc.row; r != nil {
 		sc.x[r.id] = p
 		r.paint(c.page.img)

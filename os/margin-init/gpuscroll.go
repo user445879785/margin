@@ -190,11 +190,7 @@ func (c *console) ensureStrip(r *hrow) bool {
 		return false
 	}
 	start := time.Now()
-	img := image.NewRGBA(image.Rect(0, r.r.Min.Y, r.contentW, r.r.Max.Y))
-	saved := c.rowOffset(r.id)
-	c.sc.x[r.id] = 0
-	r.paint(img) // at offset 0 on a picture as wide as the row: every cover
-	c.sc.x[r.id] = saved
+	img := c.rowWhole(r) // every cover, offset 0 (painted ahead when the tablet was idle)
 	if err := c.disp.rowStrip(img); err != nil {
 		log.Printf("GPU: row %s: %v; it slides on the processor", r.id, err)
 		c.sc.stripFail = r.id + "@" + strconv.Itoa(c.pageGen)
@@ -274,6 +270,7 @@ func (c *console) gpuSettle() {
 	c.blitPage()
 	c.disp.overlayOff()
 	c.s.Flush()
+	c.prefetchRows() // the rows now on screen, painted whole ahead of a slide
 }
 
 // endGPUScroll drops the overlay before something else is drawn. Caller holds drawMu.

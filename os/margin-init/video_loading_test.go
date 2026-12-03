@@ -46,7 +46,7 @@ func TestVideoLoadingScreen(t *testing.T) {
 		if status == "" {
 			t.Fatalf("%s: no status line", tc.name)
 		}
-		if tc.name != "failed" && fmt.Sprint(lines) == "[]" {
+		if tc.name != "failed" && fmt.Sprint(lines) == "[]" && v.clockAt.Empty() {
 			t.Fatalf("%s: no info lines", tc.name)
 		}
 		// No card: the corners of the loading area stay black.
@@ -63,25 +63,27 @@ func TestVideoLoadingScreen(t *testing.T) {
 	c.vid = nil
 }
 
-// The spinner turns once a second in 8 steps, never more than one spoke a redraw.
-func TestSpinnerStep(t *testing.T) {
+// The spinner turns smoothly: a new position every 1/60 of its turn, round once per spinTurn.
+func TestSpinnerTurns(t *testing.T) {
 	base := time.UnixMilli(1_000_000_000_000)
-	base = base.Add(-time.Duration(base.UnixMilli()%125) * time.Millisecond)
-	a, b := spinnerStep(base), spinnerStep(base.Add(125*time.Millisecond))
-	if (a+1)%8 != b {
-		t.Fatalf("steps %d then %d", a, b)
+	base = base.Add(-time.Duration(base.UnixMilli()%spinTurn.Milliseconds()) * time.Millisecond)
+	if p := spinnerPos(base); p != 0 {
+		t.Fatalf("at the start of a turn: position %d", p)
 	}
-	c := testConsole(t)
-	drawMu.Lock()
-	defer drawMu.Unlock()
-	c.vid = &videoPlayer{spinStep: 3, spinAt: time.Now().Add(-5 * time.Second)} // a very slow redraw
-	if got := c.spinNext(); got != 4 {
-		t.Fatalf("after a slow redraw the spinner went to %d, want one spoke on (4)", got)
+	step := spinTurn / spinPositions
+	if p := spinnerPos(base.Add(step + time.Millisecond)); p != 1 {
+		t.Fatalf("one step on: position %d", p)
 	}
-	if got := c.spinNext(); got != 4 {
-		t.Fatalf("a redraw right after moved it again: %d", got)
+	if p := spinnerPos(base.Add(spinTurn)); p != 0 {
+		t.Fatalf("a whole turn on: position %d", p)
 	}
-	c.vid = nil
+	a, b := spinSprite(0, 84, false), spinSprite(15, 84, false)
+	if string(a.Pix) == string(b.Pix) {
+		t.Fatal("a quarter turn on, the spinner looks the same")
+	}
+	if spinSprite(0, 84, false) != a {
+		t.Fatal("the spinner's positions aren't kept")
+	}
 }
 
 // A spinner step redraws only the spinner's rows, and the result equals a whole redraw.
@@ -104,15 +106,27 @@ func TestSpinnerFrameOnlyItsRows(t *testing.T) {
 	if sp == nil {
 		t.Fatal("no spinner part on the loading screen")
 	}
-	v.spinAt = time.Now().Add(-time.Second)
+	var ck *ovPart
+	for _, p := range v.overlay {
+		if p.clock {
+			ck = p
+		}
+	}
+	if ck == nil {
+		t.Fatal("no running clock on the loading screen")
+	}
+	t0 := time.Now()
+	spinNow = func() time.Time { return t0.Add(spinTurn / 4) }
+	defer func() { spinNow = time.Now }()
 	before := append([]byte(nil), c.s.buf...)
 	c.videoLoadingFrame(false)
 	H, st := c.s.fbH, c.s.stride
 	changed := false
+	in := func(y int, p *ovPart) bool { return y >= p.y && y < p.y+p.img.Rect.Dy() }
 	for y := 0; y < H; y++ {
 		same := string(before[y*st:(y+1)*st]) == string(c.s.buf[y*st:(y+1)*st])
-		if !same && (y < sp.y || y >= sp.y+sp.img.Rect.Dy()) {
-			t.Fatalf("row %d outside the spinner (%d..%d) changed", y, sp.y, sp.y+sp.img.Rect.Dy())
+		if !same && !in(y, sp) && !in(y, ck) {
+			t.Fatalf("row %d outside the spinner (%d..%d) and the clock (%d..%d) changed", y, sp.y, sp.y+sp.img.Rect.Dy(), ck.y, ck.y+ck.img.Rect.Dy())
 		}
 		changed = changed || !same
 	}

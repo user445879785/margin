@@ -67,11 +67,10 @@ type videoProbe struct {
 
 type videoPlayer struct {
 	req       videoReq
-	state     string    // "install", "torrent", "probing", "starting", "playing", "paused", "seeking", "ended", "failed"
-	loadAt    time.Time // when loading began (the loading screen's clock)
-	textAt    time.Time // the loading screen's text was last redrawn
-	spinStep  int       // the spinner's lit spoke
-	spinAt    time.Time // ...since when
+	state     string          // "install", "torrent", "probing", "starting", "playing", "paused", "seeking", "ended", "failed"
+	loadAt    time.Time       // when loading began (the loading screen's clock)
+	textAt    time.Time       // the loading screen's text was last redrawn
+	clockAt   image.Rectangle // where the loading screen's running clock goes (videoClockPart)
 	msg       string
 	url       string
 	probe     *videoProbe
@@ -336,6 +335,8 @@ type videoRun struct {
 	statAt     time.Time
 	statFrames int
 	statBuilds int
+	statRead   int     // frames read from ffmpeg by then
+	statCPU    float64 // ffmpeg's processor seconds by then
 	drawT      time.Duration
 	done       chan struct{}
 	soundErr   string
@@ -345,17 +346,19 @@ type videoRun struct {
 	// Instant pause (2026-11-08; user: pause and play took ~1 s): the chip holds ~0.5 s of sound
 	// queued, so pausing kills aplay (the queue is dropped at once) and playing starts a new one
 	// from the moment last heard, resent from ring. Under mu.
-	ctx        context.Context
-	ring       []byte // the last soundRing bytes read from ffmpeg, by stream offset
-	read       int64  // sound bytes read from ffmpeg (the ring's end)
-	aplayGen   int    // bumped when an aplay is dropped or started
-	aplayBase  int64  // written when the current aplay started
-	statusPath string // /proc/asound/cardC/pcmDp/sub0/status of the sound device ("" = unknown)
-	hwFrames   int64  // the chip's hw_ptr (frames played by the current aplay)
-	hwAt       time.Time
-	hwOK       bool    // hwFrames/hwAt are read from statusPath
-	dropped    bool    // paused with the sound's aplay dropped: a new one starts on play
-	pauseClock float64 // the clock while paused with the sound dropped
+	ctx          context.Context
+	ring         []byte // the last soundRing bytes read from ffmpeg, by stream offset
+	read         int64  // sound bytes read from ffmpeg (the ring's end)
+	aplayGen     int    // bumped when an aplay is dropped or started
+	aplayBase    int64  // written when the current aplay started
+	statusPath   string // /proc/asound/cardC/pcmDp/sub0/status of the sound device ("" = unknown)
+	hwFrames     int64  // the chip's hw_ptr (frames played by the current aplay)
+	hwAt         time.Time
+	hwOK         bool    // hwFrames/hwAt are read from statusPath
+	dropped      bool    // paused with the sound's aplay dropped: a new one starts on play
+	pauseClock   float64 // the clock while paused with the sound dropped
+	recovering   bool    // a stuck aplay is being replaced (sound_recover.go)
+	recoverTries int
 }
 
 // soundRing is how much sound is kept to resend after a pause (well over the chip's queue).
@@ -640,6 +643,9 @@ func (r *videoRun) soundWatch() {
 		if w == 0 || time.Since(time.Unix(0, w)) < soundStuckAfter {
 			continue
 		}
+		if r.recoverSound() { // set up again, as picking an output in Settings does
+			continue
+		}
 		log.Printf("playbox: %s stopped taking sound: carrying on without it", soundDev())
 		r.mu.Lock()
 		r.soundErr = "no sound: the output stopped taking sound (stuck); pick another in Playbox > Settings"
@@ -735,7 +741,7 @@ func (r *videoRun) setPaused(p bool) {
 		if !r.pauseAt.IsZero() {
 			r.pausedT += time.Since(r.pauseAt)
 		}
-		if r.dropped && r.audio.Load() && !r.killed {
+		if r.dropped && r.audio.Load() && !r.killed && !r.recovering {
 			r.dropped = false
 			if err := r.openAplayLocked(); err != nil {
 				r.soundErr = "no sound: " + err.Error()
@@ -831,6 +837,9 @@ func (r *videoRun) pumpSound() {
 		aw, gen, dropped := r.aplayW, r.aplayGen, r.dropped
 		r.mu.Unlock()
 		if dropped {
+			if !r.isPaused() {
+				time.Sleep(10 * time.Millisecond) // the sound being set up again (recoverSound)
+			}
 			continue // paused just now: this goes to the next aplay (wait blocks until play)
 		}
 		if r.audio.Load() && aw != nil {
@@ -1182,15 +1191,24 @@ func (c *console) videoFrames(v *videoPlayer, run *videoRun) {
 		c.videoCompose()
 		run.drawT += time.Since(t0)
 		if run.statAt.IsZero() {
-			run.statAt = t0
+			run.statAt, run.statRead, run.statCPU = t0, i, procCPU(run.vcmd)
 		}
 		if d := time.Since(run.statAt); d >= 10*time.Second {
 			// What the tablet keeps up with: frames shown and dropped, and what a redraw costs.
+			// Decoded vs shown, and how busy ffmpeg was, tell a slow processor (ffmpeg near
+			// 100% per thread) from a slow download (ffmpeg idle, waiting for the film).
 			n := run.frames - run.statFrames
-			log.Printf("playbox: picture %dx%d%s at %.1f of %.0f frames a second (%d dropped), redraw %.0f ms, overlay drawn %d times",
+			cpu := procCPU(run.vcmd)
+			dl := ""
+			if v.req.job != nil {
+				st := engine.shownStatus(v.req.job)
+				dl = fmt.Sprintf(", download %s/s from %d peers", humanBytes(st.Speed), st.Peers)
+			}
+			log.Printf("playbox: picture %dx%d%s at %.1f of %.0f frames a second (decoded %.1f, %d dropped), redraw %.0f ms, overlay drawn %d times, %s ffmpeg busy %.0f%%%s",
 				run.fw, run.fh, map[bool]string{true: " doubled", false: ""}[run.half], float64(n)/d.Seconds(), run.rate,
-				v.drops, float64(run.drawT.Milliseconds())/float64(max(n, 1)), v.ovBuilds-run.statBuilds)
-			run.statAt, run.statFrames, run.statBuilds, run.drawT = time.Now(), run.frames, v.ovBuilds, 0
+				float64(i-run.statRead)/d.Seconds(), v.drops, float64(run.drawT.Milliseconds())/float64(max(n, 1)), v.ovBuilds-run.statBuilds,
+				map[bool]string{true: "fast", false: "Alpine's"}[fastFFmpegReady()], (cpu-run.statCPU)/d.Seconds()*100, dl)
+			run.statAt, run.statFrames, run.statBuilds, run.drawT, run.statRead, run.statCPU = time.Now(), run.frames, v.ovBuilds, 0, i, cpu
 		}
 		c.videoKeepUp(v)
 		if time.Since(v.lastSave) > videoSaveEvery {
@@ -1291,6 +1309,7 @@ func (c *console) videoTicker(v *videoPlayer) {
 	go func() {
 		for {
 			wait := 250 * time.Millisecond
+			vsync := false
 			drawMu.Lock()
 			if c.vid != v {
 				drawMu.Unlock()
@@ -1305,7 +1324,9 @@ func (c *console) videoTicker(v *videoPlayer) {
 					v.textAt = t0
 				}
 				c.videoLoadingFrame(text)
-				wait = max(spinStepEvery/3, 2*time.Since(t0))
+				// The next frame at the panel's next refresh; a slow frame leaves the touches
+				// as much time again before the next.
+				wait, vsync = max(time.Since(t0)-8*time.Millisecond, 0), true
 			case v.controls && v.state == "playing" && time.Now().After(v.ctlUntil) && !v.touch.down:
 				v.controls = false
 				c.videoRedraw()
@@ -1315,6 +1336,9 @@ func (c *console) videoTicker(v *videoPlayer) {
 			}
 			drawMu.Unlock()
 			time.Sleep(wait)
+			if vsync && !waitVsync(c.s) {
+				time.Sleep(16 * time.Millisecond)
+			}
 		}
 	}()
 }
@@ -1662,7 +1686,8 @@ type ovPart struct {
 	x, y  int
 	spans [][]ovSpan
 	live  bool // part of the loading screen, redrawn alone a few times a second
-	spin  bool // the spinner, redrawn alone at every step
+	spin  bool // the spinner, redrawn alone at every frame
+	clock bool // the loading screen's running clock, redrawn with it
 }
 
 func newOvPart(w, h, x, y int) *ovPart {
@@ -1972,13 +1997,23 @@ func (c *console) videoOverlayKey() string {
 // text are redrawn this way alone, so a step costs a strip, not the whole panel (on the Atom a
 // whole redraw took long enough for the spinner to jump several spokes). Caller holds drawMu.
 func (c *console) videoRecompose(y0, y1 int, parts []*ovPart) {
+	if !c.videoRecomposeRows(y0, y1, parts) {
+		return
+	}
+	if err := c.s.FlushFrame(); err != nil {
+		log.Printf("flush: %v", err)
+	}
+}
+
+// videoRecomposeRows is videoRecompose without the flush; false if there was nothing to do.
+func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 	v := c.vid
 	s := c.s
 	flip := pbSettingsNow().Flip
 	W, H := s.fbW, s.fbH
 	y0, y1 = max(y0, 0), min(y1, H)
 	if y0 >= y1 {
-		return
+		return false
 	}
 	dst := words(s.buf)
 	ds := s.stride / 4
@@ -2030,9 +2065,7 @@ func (c *console) videoRecompose(y0, y1 int, parts []*ovPart) {
 	} else {
 		s.markRows(y0, y1-1)
 	}
-	if err := s.FlushFrame(); err != nil {
-		log.Printf("flush: %v", err)
-	}
+	return true
 }
 
 // videoLoadingFrame redraws the loading screen's live parts alone: the spinner at every step,
@@ -2055,7 +2088,7 @@ func (c *console) videoLoadingFrame(text bool) {
 		return lo, hi
 	}
 	if text {
-		isLive := func(p *ovPart) bool { return p.live || p.spin }
+		isLive := func(p *ovPart) bool { return p.live || p.spin || p.clock }
 		lo, hi := rows(v.overlay, isLive, c.s.fbH, 0)
 		parts := c.videoOverlay()
 		lo, hi = rows(parts, isLive, lo, hi)
@@ -2063,20 +2096,39 @@ func (c *console) videoLoadingFrame(text bool) {
 		c.videoRecompose(lo, hi, parts)
 		return
 	}
-	var old *ovPart
+	// A frame: the spinner at its place in the turn and the running clock, their rows alone.
+	lo, hi := c.s.fbH, 0
 	for i, p := range v.overlay {
-		if p.spin {
-			old = p
-			np := c.videoSpinnerPartAt(p.x+p.img.Rect.Dx()/2, p.y+p.img.Rect.Dy()/2, p.live)
-			v.overlay[i] = np
-			break
+		var np *ovPart
+		switch {
+		case p.spin:
+			np = c.videoSpinnerPartAt(p.x+p.img.Rect.Dx()/2, p.y+p.img.Rect.Dy()/2, p.live)
+		case p.clock && !v.clockAt.Empty():
+			np = c.videoClockPart()
+		default:
+			continue
 		}
+		v.overlay[i] = np
+		lo, hi = min(lo, p.y, np.y), max(hi, p.y+p.img.Rect.Dy(), np.y+np.img.Rect.Dy())
 	}
-	if old == nil {
+	if lo >= hi {
 		return
 	}
-	c.videoRecompose(old.y, old.y+old.img.Rect.Dy(), v.overlay)
+	c.videoRecomposeRows(lo, min(lo+spinRowsMax, hi), v.overlay)
+	if hi-lo > spinRowsMax { // the clock far below the spinner: its rows too, not those between
+		for _, p := range v.overlay {
+			if p.clock {
+				c.videoRecomposeRows(p.y, p.y+p.img.Rect.Dy(), v.overlay)
+			}
+		}
+	}
+	if err := c.s.FlushFrame(); err != nil {
+		log.Printf("flush: %v", err)
+	}
 }
+
+// spinRowsMax: a spinner frame recomposes at most this many rows in one piece.
+const spinRowsMax = 120
 
 func (c *console) videoSlowFrame(flip bool) {}
 
@@ -2313,4 +2365,23 @@ func testSound() string {
 		return dev + " got stuck: it's an output for calls, not for films. Back to Automatic. " +
 			"If nothing plays now, restart the tablet: a stuck output can hold the sound chip."
 	}
+}
+
+// procCPU is the processor time a running program has used, in seconds (0 if unknown).
+func procCPU(cmd *exec.Cmd) float64 {
+	if cmd == nil || cmd.Process == nil {
+		return 0
+	}
+	b, err := os.ReadFile("/proc/" + strconv.Itoa(cmd.Process.Pid) + "/stat")
+	if err != nil {
+		return 0
+	}
+	_, rest, ok := strings.Cut(string(b), ") ")
+	f := strings.Fields(rest)
+	if !ok || len(f) < 13 {
+		return 0
+	}
+	ut, _ := strconv.ParseFloat(f[11], 64) // utime and stime: fields 14 and 15, in ticks of 1/100 s
+	st, _ := strconv.ParseFloat(f[12], 64)
+	return (ut + st) / 100
 }

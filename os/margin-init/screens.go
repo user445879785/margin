@@ -129,6 +129,7 @@ func (c *console) showPage() {
 	}
 	c.prefetchPage()
 	c.prefetchTurn()
+	c.prefetchRows()
 	if c.mode != modeReader { // the reader draws its own, under its overlays
 		c.drawToast()
 	}

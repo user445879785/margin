@@ -114,3 +114,44 @@ func TestCoverArrivalRepaintsItsRow(t *testing.T) {
 		t.Fatal("the whole page was redrawn for one cover")
 	}
 }
+
+// An episode's thumbnail arriving is copied into its place on the series page and shown,
+// without drawing the page again.
+func TestEpisodeThumbnailPaintedInPlace(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	c.mode = modePlaybox
+	img := canvas(c.s.W, 3000)
+	ui.Fill(img, img.Rect, apBG)
+	slot := image.Rect(300, 700, 513, 820)
+	c.page = &page{img: img, header: tabsH, slots: []coverSlot{{"ep1", slot}}}
+	c.pageGen = 7
+	c.blitPage()
+	c.s.Flush()
+	cv := image.NewRGBA(image.Rect(0, 0, slot.Dx(), slot.Dy()))
+	ui.Fill(cv, cv.Rect, color.RGBA{10, 220, 30, 255})
+	covers.mu.Lock()
+	covers.keep(coverKey{"ep1", slot.Dx(), slot.Dy()}, cv)
+	covers.mu.Unlock()
+	c.arrived = map[string]bool{"ep1": true}
+	c.paintArrived()
+	x, y := slot.Min.X+5, slot.Min.Y+5
+	if p := c.page.img.RGBAAt(x, y); p.G != 220 {
+		t.Fatalf("the thumbnail wasn't put in its place: %v", p)
+	}
+	if p := c.page.img.RGBAAt(slot.Min.X-3, y); p.G == 220 {
+		t.Fatal("painted outside its place")
+	}
+	fx, fy := c.s.rot.toFB(x, c.barH+y, c.s.fbW, c.s.fbH)
+	if g := c.s.buf[fy*c.s.stride+4*fx+1]; g != 220 {
+		t.Fatalf("the screen doesn't show it (green %d)", g)
+	}
+	fx, fy = c.s.rot.toFB(slot.Min.X-3, c.barH+y, c.s.fbW, c.s.fbH)
+	if g := c.s.buf[fy*c.s.stride+4*fx+1]; g == 220 {
+		t.Fatal("shown in the wrong place on the screen")
+	}
+	if c.pageGen != 7 || c.redrawQueued {
+		t.Fatal("the whole page was redrawn for one thumbnail")
+	}
+}

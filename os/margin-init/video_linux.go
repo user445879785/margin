@@ -24,5 +24,13 @@ func alpineCtxCmd(ctx context.Context, name string, args ...string) *exec.Cmd {
 // setPipeSize makes a pipe's buffer n bytes (F_SETPIPE_SZ, Linux 2.6.35 and later).
 func setPipeSize(f *os.File, n int) {
 	const fSetPipeSz = 1031
-	syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), fSetPipeSz, uintptr(n))
+	// Through SyscallConn, not f.Fd(): Fd() turns the pipe to blocking mode, and then closing
+	// it can't end a write blocked on a stuck aplay (the sound pump stayed stuck for good).
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return
+	}
+	rc.Control(func(fd uintptr) {
+		syscall.Syscall(syscall.SYS_FCNTL, fd, fSetPipeSz, uintptr(n))
+	})
 }

@@ -13,10 +13,16 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 /proc/1/root/data/condor/condor-init soma-check food
 ```
 
-## Playbox: how fast the picture plays
+## Playbox: slow picture, sound, slow taps
 ```send
-grep -E "playbox: (picture|.*frames late|lighter)" /proc/1/root/data/condor/init.log | tail -15
-echo "--- GPU drawing: $(ls /proc/1/root/data/condor/gpu 2>/dev/null && echo on || echo off)"
+L=/proc/1/root/data/condor/init.log
+grep -E "playbox: (picture|.*frames late|lighter|.*taking sound|.*chip|.*held by|sound|.*media server)|touch: (pressed|tap)|slow page|GPU: row|margin-init starting" $L | tail -60
+echo "--- sound output chosen: $(cat /proc/1/root/data/condor/sounddev 2>/dev/null || echo automatic)"
+cat /proc/asound/pcm
+echo "--- who has the sound chip open"
+for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null | grep -q snd/pcm && echo "$p $(tr '\0' ' ' < $p/cmdline)"; done
+echo "--- fast ffmpeg: $(ls /opt/ffmpeg/ok >/dev/null 2>&1 && echo yes || echo no) · GPU drawing: $(ls /proc/1/root/data/condor/gpu >/dev/null 2>&1 && echo on || echo off)"
+uptime; free -m
 ```
 
 ## Playbox: why Torrentio and Knightcrawler won't install

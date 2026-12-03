@@ -94,6 +94,9 @@ slow came from breaking one of these rules. Measure on the PC (`go test -bench`,
    TORRENT_STORAGE_DEFAULT_FILE_IO=classic for this). Keep caches bounded (views 112 MB,
    kept terminal lines a few screens, covers 48 MB); reuse big buffers instead of allocating
    per frame.
+9a. **Never call `f.Fd()` on a pipe or socket you may need to close from another goroutine**:
+   Fd() turns it to blocking mode, and a write blocked on it then can't be ended by Close (the
+   film's sound pump stayed stuck for good, 2026-12-03). Use `f.SyscallConn()` + `Control`.
 9. **Never wait on anything slow while drawing (under drawMu)**: no network, no disk scans, and
    never the torrent client (its lock is held for seconds while peers connect or a torrent is
    dropped). Draw from kept copies refreshed in the background, e.g. `engine.shownStatus(j)`

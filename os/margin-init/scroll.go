@@ -2,6 +2,7 @@ package main
 
 import (
 	"image"
+	"log"
 	"strings"
 	"time"
 
@@ -56,21 +57,23 @@ type scrollState struct {
 	ox0, oy0  int // where the finger touched down (x0, y0 move to where a scroll took over)
 
 	// The processor's frames (fastscroll.go).
-	turn     turnedPage
-	cstrip   rowStrip
-	cpuOn    bool    // the processor is moving the page or a row: the finger, or a motion
-	looping  bool    // its frame loop is running
-	want     float64 // where the finger has taken it (past an end: stretched)
-	shown    int     // where the last frame put it
-	mpage    *page   // the page, and its drawing, being moved
-	mgen     int
-	motion   func(t float64) (float64, bool) // a fling, a spring back, a glide: position at t s
-	motionT  time.Time
-	frameN   int
-	frameSum time.Duration
-	zone     string // the swipe zone the finger touched down in ("" none)
-	swiping  bool   // ...and it's moving sideways across it
-	calOn    bool   // the Planner's week calendar has the finger (work_calweek.go)
+	turn       turnedPage
+	cstrip     rowStrip
+	whole      rowWholeCache // rows painted whole, ahead of a slide (rowprefetch.go)
+	wholeChain int
+	cpuOn      bool    // the processor is moving the page or a row: the finger, or a motion
+	looping    bool    // its frame loop is running
+	want       float64 // where the finger has taken it (past an end: stretched)
+	shown      int     // where the last frame put it
+	mpage      *page   // the page, and its drawing, being moved
+	mgen       int
+	motion     func(t float64) (float64, bool) // a fling, a spring back, a glide: position at t s
+	motionT    time.Time
+	frameN     int
+	frameSum   time.Duration
+	zone       string // the swipe zone the finger touched down in ("" none)
+	swiping    bool   // ...and it's moving sideways across it
+	calOn      bool   // the Planner's week calendar has the finger (work_calweek.go)
 }
 
 const (
@@ -212,10 +215,15 @@ func (c *console) pageTouch(p TouchPoint) {
 		if c.page.header > 0 && p.Y-c.barH < c.page.header {
 			c.pressShow(p.X, p.Y) // the tab bar doesn't scroll: shown at once
 		}
+		downAt := time.Now()
 		time.AfterFunc(pressDelay, func() {
 			drawMu.Lock()
 			defer drawMu.Unlock()
 			if sc.longGen == gen && sc.drag && !sc.moved && c.screenOn {
+				if d := time.Since(downAt); d > pressDelay+150*time.Millisecond {
+					// The screen was busy drawing something else: say what kept the finger waiting.
+					log.Printf("touch: pressed look shown %v after the touch (mode %d, busy drawing)", d.Round(time.Millisecond), c.mode)
+				}
 				c.pressShow(lx, ly)
 			}
 		})
@@ -419,8 +427,13 @@ func (c *console) pageTouch(p TouchPoint) {
 			c.pressShow(p.X, p.Y)
 		}
 		c.pressClear(false)
+		t0, from := time.Now(), c.mode
+		id, _ := c.page.hitRect(p.X, c.pageYAt(p.X, p.Y))
 		c.pageTap(p.X, p.Y)
 		c.s.Flush()
+		if d := time.Since(t0); d > 200*time.Millisecond {
+			log.Printf("touch: tap on %q (mode %d) took %v to draw", id, from, d.Round(time.Millisecond))
+		}
 	}
 }
 

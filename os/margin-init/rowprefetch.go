@@ -1,0 +1,117 @@
+package main
+
+import (
+	"image"
+	"time"
+)
+
+// Sideways rows painted ahead (2026-12-03, user: "scrolling horizontally is slow and glitches
+// first before becoming smooth"). Sliding a row needs it drawn whole, every cover at offset 0
+// (rowWhole), which on the Atom takes a few hundred ms: done on the first move, the row stood
+// still and then jumped. Now the rows on screen are painted whole while the tablet is left
+// alone (one row a step, 400 ms after the page is drawn, again after each pause), kept for
+// that drawing of the page, so the first move only turns or uploads what's ready.
+
+// rowWholeBudget bounds the rows kept painted whole (bytes): a Playbox row of 20 posters is
+// about 10 MB.
+const rowWholeBudget = 40 << 20
+
+type rowWholeCache struct {
+	page  *page
+	gen   int
+	imgs  map[string]*image.RGBA
+	bytes int
+}
+
+// rowWhole is row r painted whole on a picture as wide as it (every cover, offset 0): kept
+// from an earlier step if there is one. Caller holds drawMu.
+func (c *console) rowWhole(r *hrow) *image.RGBA {
+	rc := &c.sc.whole
+	if rc.page != c.page || rc.gen != c.pageGen {
+		*rc = rowWholeCache{page: c.page, gen: c.pageGen, imgs: map[string]*image.RGBA{}}
+	}
+	if img := rc.imgs[r.id]; img != nil && img.Rect.Min.Y == r.r.Min.Y && img.Rect.Dx() == r.contentW {
+		return img
+	}
+	img := image.NewRGBA(image.Rect(0, r.r.Min.Y, r.contentW, r.r.Max.Y))
+	saved, had := c.sc.x[r.id]
+	c.sc.x[r.id] = 0
+	r.paint(img)
+	if had {
+		c.sc.x[r.id] = saved
+	} else {
+		delete(c.sc.x, r.id)
+	}
+	if n := len(img.Pix); rc.bytes+n <= rowWholeBudget {
+		rc.imgs[r.id] = img
+		rc.bytes += n
+	}
+	return img
+}
+
+// rowRepainted: row id changed (a cover arrived): what was kept of it whole is stale.
+// Caller holds drawMu.
+func (c *console) rowRepainted(id string) {
+	rc := &c.sc.whole
+	if img := rc.imgs[id]; img != nil {
+		rc.bytes -= len(img.Pix)
+		delete(rc.imgs, id)
+	}
+	if c.sc.cstrip.id == id {
+		c.sc.cstrip.id = ""
+	}
+	if c.sc.strip == id && !c.sc.stripOn {
+		c.sc.strip = ""
+	}
+}
+
+// slidable: row r can be slid from a picture of it whole.
+func (c *console) slidable(r *hrow) bool {
+	return r.contentW <= rowStripCols && r.r.Dy() <= rowStripRows && r.contentW >= c.s.W
+}
+
+// rowsAhead is off in tests (their consoles end before the steps would run).
+var rowsAhead = true
+
+// prefetchRows paints the sideways rows on screen whole, one a step, while nothing else
+// happens. Caller holds drawMu.
+func (c *console) prefetchRows() {
+	if !rowsAhead || c.page == nil || len(c.page.rows) == 0 {
+		return
+	}
+	c.sc.wholeChain++
+	pg, gen, chain := c.page, c.pageGen, c.sc.wholeChain
+	var step func(wait time.Duration)
+	step = func(wait time.Duration) {
+		time.AfterFunc(wait, func() {
+			drawMu.Lock()
+			defer drawMu.Unlock()
+			if c.page != pg || c.pageGen != gen || !c.screenOn || c.sc.wholeChain != chain {
+				return
+			}
+			if c.sc.drag || c.sc.cpuOn || c.sc.gpuOn || time.Since(c.lastInput) < 400*time.Millisecond {
+				step(400 * time.Millisecond) // busy: later
+				return
+			}
+			sy := c.scrollY()
+			if c.page.img.Rect.Dy() <= c.viewH() {
+				sy = 0
+			}
+			view := image.Rect(0, sy, c.s.W, sy+c.viewH())
+			for i := range c.page.rows {
+				r := &c.page.rows[i]
+				if !r.r.Overlaps(view) || !c.slidable(r) {
+					continue
+				}
+				if rc := c.sc.whole; rc.page == pg && rc.gen == gen && rc.imgs[r.id] != nil {
+					continue
+				}
+				c.rowWhole(r)
+				step(60 * time.Millisecond) // the next one, after touches have had a turn
+				return
+			}
+			// All the rows on screen are ready; a scroll that stops starts this again.
+		})
+	}
+	step(400 * time.Millisecond)
+}
