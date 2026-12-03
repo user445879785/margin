@@ -13,6 +13,22 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 /proc/1/root/data/condor/condor-init soma-check food
 ```
 
+## Video chip: what Android has for it
+```send
+S=/proc/1/root/system
+grep -m1 "model name" /proc/cpuinfo
+echo "--- video decoding libraries"
+ls -l $S/lib/libva* $S/lib/dri $S/lib/libmix* $S/lib/libOMX* $S/lib/libwrs_omx* $S/lib/libpvr* $S/lib/libvxd* 2>&1 | head -40
+ls $S/lib | grep -i -E "va|omx|mix|vxd|vsp|asf|mfx|stagefright" | head -40
+echo "--- programs"
+ls -l $S/bin/stagefright $S/bin/vainfo $S/bin/*omx* 2>&1
+echo "--- OMX components"
+cat $S/etc/media_codecs.xml 2>&1 | grep -i -E "decoder|name=" | head -30
+cat $S/etc/wrs_omxil_components.list 2>&1 | head -20
+echo "--- devices"
+ls -l /dev/dri /dev/pvrsrvkm /dev/vxd* 2>&1; grep -i -E "drm|pvr|vxd|topaz|msvdx" /proc/devices /proc/modules
+```
+
 ## Playbox: slow picture, sound, slow taps
 ```send
 L=/proc/1/root/data/condor/init.log
