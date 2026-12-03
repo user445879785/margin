@@ -8,9 +8,14 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
-## Claude bridge: let the cloud Claude direct the tablet's Claude
+## Claude bridge: start by itself after every restart (run update first)
 ```
-margin-bridge
+margin-bridge on
+```
+
+## Claude bridge: see what it's doing (Ctrl-C leaves, it keeps running)
+```
+margin-bridge log
 ```
 
 ## Soma: food and habits, tablet vs phone
@@ -24,19 +29,6 @@ L=/proc/1/root/data/condor/init.log
 grep -E "playbox: (spinner|.*nothing received|.*nothing sent|.*next source|.*file [0-9]+ of)|margin-init starting" $L | tail -40
 echo "--- the last stuck torrent, as the library saw it"
 head -c 6000 /proc/1/root/data/condor/playbox/torrent-status.txt 2>/dev/null || echo "none written yet"
-```
-
-## Video chip: play a 1080p test film the Android way
-```send
-cd /root
-[ -s bbb1080.mp4 ] || curl -L -s -m 120 -o bbb1080.mp4 https://test-videos.co.uk/vids/bigbuckbunny/mp4/h264/1080/Big_Buck_Bunny_1080_10s_10MB.mp4
-F=/root/bbb1080.mp4
-[ -s $F ] || F=$(ls /proc/1/root/data/media/0/Movies/*.mp4 2>/dev/null | head -1)
-ls -l $F
-/proc/1/root/data/condor/condor-init hwplay $F 15
-echo "--- Android's log"
-chroot /proc/1/root /system/bin/logcat -d -v brief -t 120 2>&1 | grep -i -E "marginplay|MediaPlayer|AwesomePlayer|OMX|stagefright|Audio|SurfaceFlinger|va|error|fail|denied" | tail -60
-ls -lt /proc/1/root/data/tombstones 2>&1 | head -3
 ```
 
 ## Video chip: what Android has for it

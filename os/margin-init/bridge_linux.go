@@ -51,7 +51,22 @@ type bridgeState struct {
 	Session string          `json:"session,omitempty"`
 	Model   string          `json:"model,omitempty"`
 	Unsent  []bridgeRef     `json:"unsent,omitempty"` // answers written here but not yet on GitHub
+	// Running is the order being worked on; still there at start = it was cut off (Margin
+	// restarted, by `update` for one): the bridge carries on with it.
+	Running *bridgeCut `json:"running,omitempty"`
 }
+
+type bridgeCut struct {
+	Ref   bridgeRef `json:"ref"`
+	Tries int       `json:"tries"`
+}
+
+// bridgeTries is how many times an order is started (the first run and carrying on after a cut).
+const bridgeTries = 3
+
+const bridgeCarryOn = `Margin restarted (or the bridge was stopped) while you were working on this order, so your last step may
+have been cut off (if you ran update, it restarted Margin: that's expected). Check where you got to, finish the
+order, and give the full report.`
 
 func bridgeHome() string {
 	h := os.Getenv("HOME")
@@ -90,6 +105,21 @@ const (
 )
 
 func runBridge(args []string) int {
+	if code, ok := bridgeCommand(args); ok {
+		return code
+	}
+	background := len(args) > 0 && args[0] == "--background"
+	lock := bridgeLock(bridgeHome())
+	if lock == nil {
+		if background {
+			return 0 // one runs already
+		}
+		fmt.Println("The bridge is already running in the background. What it does (Ctrl-C leaves, it keeps running;")
+		fmt.Print(bGrey + "margin-bridge off" + bOff + " stops it):\n\n")
+		bridgeCommand([]string{"log"})
+		return 0
+	}
+	defer lock.Close()
 	l := loadGitHubLink()
 	if l.Token == "" {
 		fmt.Println(bRed + "The tablet isn't linked to GitHub yet: on your phone, open the Send to Books page and use Link GitHub." + bOff)
@@ -99,12 +129,16 @@ func runBridge(args []string) int {
 		fmt.Println(bRed + "Claude Code isn't installed: open Terminal > Claude and type /login first." + bOff)
 		return 1
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
 	st := loadBridgeState()
 	fmt.Printf("%sMargin bridge%s: orders from %s (%s, on the main branch or a claude/ branch), answers to %s.\n",
 		bBold, bOff, l.Results, bridgeInbox, bridgeOutbox)
-	fmt.Printf("%sClaude Code runs them here (model %s). Ctrl-C stops the bridge.%s\n\n", bGrey, st.Model, bOff)
+	if background {
+		fmt.Printf("%sClaude Code runs them here (model %s). margin-bridge off stops the bridge.%s\n\n", bGrey, st.Model, bOff)
+	} else {
+		fmt.Printf("%sClaude Code runs them here (model %s). Ctrl-C stops the bridge; margin-bridge on runs it in the background instead.%s\n\n", bGrey, st.Model, bOff)
+	}
 	b := &bridgeBox{l: l, heads: map[string]string{}}
 	if len(args) > 0 && args[0] == "--skip-old" {
 		// Orders already in the inbox are taken as done: only new ones run.
@@ -116,8 +150,15 @@ func runBridge(args []string) int {
 			st.save()
 		}
 	}
+	if cut := st.Running; cut != nil && ctx.Err() == nil {
+		fmt.Printf("%sOrder %s was cut off: carrying on with it.%s\n", bGrey, cut.Ref.Name, bOff)
+		bridgeRun(ctx, b, st, cut.Ref, bridgeCarryOn)
+	}
 	waiting := false
 	for ctx.Err() == nil {
+		if background && !fileExists(bridgeFlag) {
+			break // turned off
+		}
 		b.sendUnsent(ctx, st)
 		refs, err := b.list(ctx)
 		if err != nil && ctx.Err() == nil {
@@ -139,7 +180,8 @@ func runBridge(args []string) int {
 			st.Done[r.key()] = true
 			st.save()
 			if strings.TrimSpace(firstLine(text)) == "/stop" {
-				b.answer(ctx, st, r, "# "+r.Name+"\n\nThe bridge stopped (asked by /stop).\n")
+				os.Remove(bridgeFlag) // and isn't started again by itself
+				b.answer(ctx, st, r, "# "+r.Name+"\n\nThe bridge stopped (asked by /stop); margin-bridge on starts it again.\n")
 				fmt.Println(bGrey + "Stopped by the order /stop." + bOff)
 				return 0
 			}
@@ -272,6 +314,11 @@ func (b *bridgeBox) read(ctx context.Context, r bridgeRef) (string, error) {
 	return string(d), err
 }
 
+// bridgePartial keeps what an order cut off had done, for its answer once it's finished.
+func bridgePartial(r bridgeRef) string {
+	return filepath.Join(bridgeHome(), "partial", strings.NewReplacer("/", "_", ":", "_").Replace(r.key()))
+}
+
 func bridgeLocal(r bridgeRef) string {
 	return filepath.Join(bridgeHome(), "outbox", strings.NewReplacer("/", "_", ":", "_").Replace(r.key()))
 }
@@ -359,14 +406,37 @@ func bridgeNotes() string {
 You are taking orders through "margin-bridge": a more capable AI in the cloud, working for the user, writes each order
 and reads your final answer (nobody can answer a question halfway through: decide sensibly and carry on). End every
 order with a short report: what you did, what you found (exact outputs, file paths, line numbers), what failed and why.
-Only run update, update --local or margin-publish when the order asks for it.`
+Only run update, update --local or margin-publish when the order asks for it. update restarts Margin, which
+stops you mid-step: the bridge then starts again by itself and carries on with this conversation, so after an
+update just go on with the rest of the order. Android's side (outside Alpine's chroot) is reachable through Margin's
+plain root shell: printf '%s\n' '<commands>; exit' | timeout 120 nc 127.0.0.1 2324 (Android's files are also under
+/proc/1/root from Alpine). Never reboot the tablet or kill condor-init unless the order says so.`
 }
 
 // bridgeRun gives one order to Claude Code and sends back what happened.
 func bridgeRun(ctx context.Context, b *bridgeBox, st *bridgeState, r bridgeRef, text string) {
 	name := r.Name
 	started := time.Now()
+	carryOn := st.Running != nil && st.Running.Ref == r
+	if !carryOn {
+		st.Running = &bridgeCut{Ref: r}
+	}
+	st.Running.Tries++
+	prev, _ := os.ReadFile(bridgePartial(r))
+	if st.Running.Tries > bridgeTries {
+		st.Running = nil
+		st.save()
+		os.Remove(bridgePartial(r))
+		b.answer(context.Background(), st, r, fmt.Sprintf("# Answer to %s\n\nGAVE UP on the tablet at %s: the order was cut off %d times "+
+			"(Margin restarted or the bridge was stopped each time).\n\n## What it did\n\n```\n%s\n```\n",
+			name, time.Now().Format("2006-01-02 15:04:05"), bridgeTries, strings.TrimRight(capMiddle(string(prev), 600<<10), "\n")))
+		fmt.Printf("%sOrder %s: cut off %d times, given up.%s\n", bRed, name, bridgeTries, bOff)
+		return
+	}
 	prompt, notes := bridgeOrder(st, text)
+	if carryOn {
+		notes = append(notes, fmt.Sprintf("carrying on after a cut, try %d", st.Running.Tries))
+	}
 	st.save()
 	fmt.Printf("\n%s━━ Order %s%s", bBold+bBlue, strings.TrimSuffix(name, ".md"), bOff)
 	if len(notes) > 0 {
@@ -389,12 +459,25 @@ func bridgeRun(ctx context.Context, b *bridgeBox, st *bridgeState, r bridgeRef, 
 		result = "Settings changed (" + strings.Join(notes, ", ") + ")."
 	}
 	took := time.Since(started).Round(time.Second)
+	if ctx.Err() != nil {
+		// Stopped on the tablet (Ctrl-C, margin-bridge off, Margin restarting): no answer yet,
+		// the next bridge carries on with this order.
+		os.MkdirAll(filepath.Dir(bridgePartial(r)), 0o700)
+		os.WriteFile(bridgePartial(r), []byte(string(prev)+tr.String()+"\n[cut off here after "+took.String()+"]\n"), 0o600)
+		fmt.Printf("\n%s━━ stopped after %s: the bridge carries on with this order when it runs again%s\n", bBold, took, bOff)
+		return
+	}
+	st.Running = nil
+	st.save()
+	os.Remove(bridgePartial(r))
+	if len(prev) > 0 {
+		tr2 := string(prev) + "\n[carried on]\n" + tr.String()
+		tr.Reset()
+		tr.WriteString(tr2)
+	}
 	status := "done"
 	if isErr {
 		status = "FAILED"
-	}
-	if ctx.Err() != nil {
-		status = "stopped on the tablet (Ctrl-C)"
 	}
 	var ans strings.Builder
 	fmt.Fprintf(&ans, "# Answer to %s\n\n%s on the tablet at %s, took %s, %d turns, model %s, conversation %s.\n\n",

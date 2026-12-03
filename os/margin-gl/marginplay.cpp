@@ -20,6 +20,8 @@ typedef unsigned int u32;
 extern "C" {
 int snprintf(char *, unsigned, const char *, ...);
 long write(int, const void *, unsigned);
+long read(int, void *, unsigned);
+int pipe(int *);
 int open(const char *, int, ...);
 long long lseek64(int, long long, int);
 void *calloc(unsigned, unsigned);
@@ -74,11 +76,21 @@ static long ms() {
  * mStrong, mWeak, mBase (the RefBase it belongs to), mFlags. MediaPlayer reaches RefBase
  * through virtual inheritance, so where its RefBase part sits isn't known here: it's the word
  * pair whose mRefs points back at it, with a fresh object's counts (strong 1<<28, weak 0). */
+/* Words in the object that aren't pointers can look like one (2026-12-03: the float 1.0f,
+ * 0x3f800000, a default volume, was followed into unmapped memory: SIGSEGV). So a candidate is
+ * copied through a pipe first: the kernel answers EFAULT for memory that isn't there. */
+static int peek(u32 addr, u32 *w, unsigned n) {
+	static int fd[2] = {-1, -1};
+	if (fd[0] < 0 && pipe(fd) != 0) return 0;
+	if (write(fd[1], (const void *)addr, n * 4) != (long)(n * 4)) return 0;
+	return read(fd[0], w, n * 4) == (long)(n * 4);
+}
 static void *refBaseOf(void *obj, unsigned size) {
 	for (unsigned o = 0; o + 8 <= size; o += 4) {
 		u32 refs = *(u32 *)((char *)obj + o + 4);
 		if (refs < 0x10000 || (refs & 3)) continue;
-		u32 *w = (u32 *)refs;
+		u32 w[3];
+		if (!peek(refs, w, 3)) continue;
 		if (w[2] == (u32)((char *)obj + o) && w[0] == 0x10000000 && w[1] == 0) return (char *)obj + o;
 	}
 	return 0;

@@ -14,7 +14,17 @@ Wi-Fi, SSH and a console on its screen. Plan and what's next: `PLAN.md`. Everyth
 with sources: `docs/KNOWLEDGE.md` (read it before suggesting anything about OS options,
 firmware or flashing). **Start with "How the system works" below.**
 
-## Commands for the user go in CLIPBOARD.md (always, every model)
+## Anything on the tablet goes through the Claude bridge first (always, every model)
+The user (2026-12-03): "make each request from me use the bridge". When a task needs something
+run, read or tested **on the tablet**, send the order yourself to the tablet's own Claude Code
+through the bridge (`bridge/inbox/NNNN-slug.md` in the private repo
+`user445879785/margin-results`, pushed on your session's branch; the answer comes back in
+`bridge/outbox/` on that branch) and read the answer, instead of asking the user to run
+commands or send photos. The steps, how to write orders and the fallback are in
+`.claude/skills/margin/SKILL.md` section 3. The Clipboard (below) is the fallback when the bridge
+doesn't answer, and for what only the user can do (look, listen, touch).
+
+## Commands for the user go in CLIPBOARD.md (the fallback, every model)
 The user can't type long commands on the tablet and can't paste into it. So **whenever you ask
 the user to run something on the tablet** (Shell tab, Claude tab), also add it to `CLIPBOARD.md`
 at the repo root and push it to `main` before you answer. The tablet's Terminal has a
@@ -1205,7 +1215,14 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       SurfaceFlinger already running (GPU drawing on), starts mediaserver (setprop ctl.start
       media) and stops it after, Android env borrowed from condor-init's /proc environ, chroot
       /proc/1/root, helper killed secs+40 s later whatever happens. Clipboard "Video chip: play a
-      1080p test film the Android way" (+ logcat). **Not run on the tablet yet.** If it plays,
+      1080p test film the Android way" (+ logcat).
+      **First run (2026-12-03, bridge order 0002):** from Alpine it failed with "open
+      //data/condor/marginplay": /system is bind-mounted into Alpine, so the "/system/bin/linker
+      exists = Android's side" test was wrong (fixed: hwplayRoot also needs no /etc/alpine-release
+      and /data/condor). Run on Android's side (2324 shell): SurfaceFlinger up, helper written,
+      "layer up", then SIGSEGV at 0x3f800008 in refBaseOf, every time: the scan for MediaPlayer's
+      RefBase took the float 1.0f (0x3f800000, a default volume) for a weakref_impl pointer.
+      Fixed: candidates are copied through a pipe first (EFAULT = not mapped). Not rerun yet. If it plays,
       next: the torrent stream (fd of the cache file, or a fake "permission" service so http
       works), controls over the layer, and Playbox using it.
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
@@ -1239,7 +1256,20 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       Orders are run with bash as root on the tablet: the repo must stay private.
       Test: bridge_linux_test.go (fake GitHub + fake Claude Code). **Verified on the tablet
       2026-12-03**: order 0001 answered in 25 s (5 turns) by Opus 4.7 (--model opus works with the
-      account). It dies when `update` restarts Margin (it runs in the Shell tab).
+      account); order 0002 (video chip test) in 2m22s, 14 turns, with a correct crash diagnosis.
+      **Runs by itself** (2026-12-03, bridgekeep_linux.go): `margin-bridge on|off|status|log`.
+      `on` leaves /data/condor/bridge-on; margin-init's bridgeKeeper (every 5 s, tablet only)
+      starts `condor-init bridge --background` in Alpine (chroot, proxy env, own process group,
+      output to /root/.margin-bridge/bridge.log, rotated at 2 MB) while the flag is there and no
+      bridge holds the lock (/root/.margin-bridge/lock, flock: one bridge at a time; a second
+      `margin-bridge` follows the log instead), SIGTERMs it when the flag goes (SIGKILL 15 s
+      later), and waits 10 s doubling to 5 min before restarting one that ended quickly.
+      update.sh's `pidof condor-init` kill stops the bridge too (its process is condor-init);
+      the new Margin starts it again. An order cut off that way (or by off/Ctrl-C) gets no answer
+      yet: state.json `running` keeps it, what it did is kept in /root/.margin-bridge/partial/,
+      and the next bridge carries on with it in the same conversation (bridgeCarryOn prompt), the
+      answer holding both parts; after 3 cuts it's answered "GAVE UP". `/stop` also turns it off.
+      Until the tablet has run `update` once with this, the bridge runs only in the Shell tab.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

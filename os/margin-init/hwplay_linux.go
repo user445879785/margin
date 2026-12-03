@@ -35,14 +35,13 @@ func runHWPlay(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: margin-init hwplay <file> [seconds]")
 		return 2
 	}
-	// Android's root: this runs inside Alpine (Clipboard) or on Android's side.
-	root := "/"
-	if _, err := os.Stat("/system/bin/linker"); err != nil {
-		root = "/proc/1/root"
-		if _, err := os.Stat(root + "/system/bin/linker"); err != nil {
-			fmt.Println("hwplay: can't find Android's files")
-			return 1
-		}
+	// Android's root: this runs inside Alpine (Clipboard) or on Android's side. Inside Alpine
+	// /system is bind-mounted, so /system/bin/linker alone doesn't say which side this is
+	// (2026-12-03: taken for Android's side, the helper went to Alpine's missing /data/condor).
+	root := hwplayRoot()
+	if root == "" {
+		fmt.Println("hwplay: can't find Android's files")
+		return 1
 	}
 	if !procRunning("surfaceflinger") {
 		fmt.Println("hwplay: SurfaceFlinger isn't running. Turn on Settings > Display & Brightness > Draw With the GPU first.")
@@ -133,6 +132,21 @@ func runHWPlay(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// hwplayRoot is where Android's own files are seen from here: "/" on Android's side,
+// /proc/1/root inside Alpine's chroot, "" if neither has them.
+func hwplayRoot() string {
+	_, alpine := os.Stat("/etc/alpine-release")
+	if _, err := os.Stat("/system/bin/linker"); err == nil && alpine != nil {
+		if _, err := os.Stat(marginHome); err == nil {
+			return "/"
+		}
+	}
+	if _, err := os.Stat("/proc/1/root/system/bin/linker"); err == nil {
+		return "/proc/1/root"
+	}
+	return ""
 }
 
 // androidEnv is Android's environment as init gave it to margin-init (the running one's,

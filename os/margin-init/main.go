@@ -159,6 +159,9 @@ func main() {
 	}
 	go runTunnel()
 	go alpineBoot()
+	if fileExists("/system/bin/linker") {
+		go bridgeKeeper() // margin-bridge on: the bridge runs in the background
+	}
 	serveShell()
 }
 

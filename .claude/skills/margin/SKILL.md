@@ -1,6 +1,6 @@
 ---
 name: margin
-description: How to work on Margin (the Condor TRA-901G tablet OS in this repo) the way the user wants it: safety rules, the tablet workflow (CLIPBOARD.md, margin-results), building for the 32-bit tablet, merging to main, and the speed and feel rules every screen must follow. Read it before any change to this repo, every session, every model.
+description: How to work on Margin (the Condor TRA-901G tablet OS in this repo) the way the user wants it: safety rules, the tablet workflow (the Claude bridge first, then CLIPBOARD.md and margin-results), building for the 32-bit tablet, merging to main, and the speed and feel rules every screen must follow. Read it before any change to this repo, every session, every model.
 ---
 
 # Margin: how to work here
@@ -27,7 +27,60 @@ When the two disagree, the newer dated rule wins; update both.
    `/data/condor/` and the process name `condor-init` stay (the hook depends on them).
 4. Explain the risk in plain words before anything that could stop the tablet booting.
 
-## 3. Commands for the user go in CLIPBOARD.md
+## 3. The tablet: go through the bridge first (2026-12-03, always)
+The user: "make each request from me use the bridge". Whenever a task needs something done
+**on the tablet** (run a command, read init.log, test a fix after `update`, check a file, play a
+test film), you send the order yourself to the tablet's own Claude Code through the bridge, read
+its answer, and carry on. Don't ask the user to run commands or send photos for that. The
+Clipboard (section 4) is the fallback, for when the bridge doesn't answer, and for what only the
+user can do: look at the screen, listen, touch, judge how something feels.
+
+How the bridge works: `margin-bridge` (os/margin-init/bridge_linux.go) runs in the background on
+the tablet (`margin-bridge on`, started by Margin after every restart: bridgekeep_linux.go). Every
+8 s it looks for new files `bridge/inbox/*.md` in the private repo `user445879785/margin-results`
+(default branch and every `claude/` branch), gives each one to Claude Code (signed in with the
+user's account, Opus 4.7, bash as root inside Alpine, cwd /root/margin-src, one conversation
+kept from order to order) and writes the answer to `bridge/outbox/<same name>` **on the branch
+the order came from**: its final report, then every tool call with its output.
+
+Steps:
+1. Attach the repo: `mcp__claude-code-remote__add_repo` owner `user445879785`, repo
+   `margin-results`, access `push`. Clone it into your scratchpad; work on **your session's
+   branch** (`git checkout -B <your branch>`, after `git fetch origin <your branch>` if it
+   exists). A cloud session can't write through GitHub's API, only `git push` its own branch,
+   and that's enough.
+2. Write `bridge/inbox/NNNN-short-slug.md` (NNNN = next number on your branch). Optional first
+   lines: `/new` (fresh conversation), `/model <name>` (`opus` = 4.7 is the default; Opus 5.5
+   is refused for this Claude Code version). A line `/stop` alone stops the bridge and turns it
+   off. Commit, push (retry on network errors).
+3. Wait for `bridge/outbox/NNNN-short-slug.md` on your branch: a Monitor with an until-loop
+   (`until git fetch -q origin <branch> && git cat-file -e FETCH_HEAD:bridge/outbox/<file>; do
+   sleep 20; done`), not foreground sleeps. A short order answers in 30 s to 3 min; a tablet
+   build takes several minutes.
+4. Read the answer and check its claims against the tool outputs in "What it did". Note
+   findings in CLAUDE.md as usual (with the date).
+5. No answer after ~3 minutes for a short order: look in `bridge/outbox` on every branch for
+   recent answers (is it alive at all?). Then ask the user to tap Clipboard "Claude bridge:
+   start by itself..." (or `margin-bridge log` to see what it's doing), and fall back to the
+   Clipboard for this one.
+
+Writing orders (it's a capable model on a slow 32-bit tablet, with nobody to answer its
+questions):
+- One clear task per order: the goal, the background you already know (causes found, file and
+  line), exact commands to run, what not to do, and exactly what to report (exact outputs).
+- Code changes are made **here**, tested and merged to main, then the order says "run `update`,
+  then test X". With `margin-bridge on`, `update` restarts Margin under the order and the bridge
+  carries on with the same order and conversation afterwards (up to 3 cuts), so put the test
+  steps after `update` in the same order. Don't have the tablet edit Margin's code unless it's a
+  quick experiment (it can't commit; `margin-publish` only on the user's say-so).
+- Android's side (outside the chroot: /data/condor, Android's programs with their environment):
+  through Margin's plain root shell, `printf '%s\n' '<cmds>; exit' | timeout 120 nc 127.0.0.1 2324`.
+  From Alpine, Android's files are under /proc/1/root.
+- One tablet build per order (minutes each). Never order anything the safety rules forbid
+  (flash/`dd of=`/hook/sector 0/wipes); never order a reboot or killing condor-init unless the
+  task is exactly that and the user agreed.
+
+## 4. Commands for the user go in CLIPBOARD.md (the fallback)
 The user can't type long commands or paste on the tablet.
 - Whenever you ask the user to run something on the tablet, add it to `CLIPBOARD.md` (newest
   first, `## short plain title`, then a fenced block) and push it to `main` **before** answering.
@@ -37,13 +90,8 @@ The user can't type long commands or paste on the tablet.
   private repo `user445879785/margin-results` (`results/<date>/<time>-<title>.md`). When the
   user says they ran it, attach that repo (read) and read the newest files; don't ask for photos.
 - Every fence needs a title line the tablet sees (TestClipboard checks it).
-- **Directing the tablet's own Claude Code** (2026-12-03): when the user runs `margin-bridge`, push
-  orders to margin-results `bridge/inbox/NNNN-slug.md` on your own branch and fetch the answers
-  from `bridge/outbox/` on that branch (CLAUDE.md "Claude bridge"). Each order: one clear task, exact files and
-  commands, what to report back. It runs Opus 4.7 (account) on a slow 32-bit tablet: builds take
-  minutes, so ask for one build per order.
 
-## 4. Building, testing, merging
+## 5. Building, testing, merging
 - Go code: `cli/` (Windows tool), `os/margin-init` (the tablet). `gofmt`, `go vet` before commit.
 - **The tablet is 32-bit**: `GOOS=linux GOARCH=386 go build ./...` and `GOARCH=386 go test ./...`
   in `os/margin-init` before pushing (a 1<<62 constant once broke the tablet's own `update`).
@@ -56,7 +104,7 @@ The user can't type long commands or paste on the tablet.
 - **Keep CLAUDE.md current** in the same session: a status bullet per thing done, findings from
   margin-results with their date, replaced findings updated. Don't wait to be asked.
 
-## 5. Speed and feel: the rules every screen follows
+## 6. Speed and feel: the rules every screen follows
 The tablet is an Intel Atom Z2580 (2 cores x 2 threads), 1200x1920 portrait on a **landscape**
 1920x1200 framebuffer (Rot90): a logical column is a native row. Everything the user called
 slow came from breaking one of these rules. Measure on the PC (`go test -bench`, the
@@ -116,14 +164,14 @@ slow came from breaking one of these rules. Measure on the PC (`go test -bench`,
 12. Motion (animations + smooth scroll) is on by default; every animation is time-boxed
     (`c.frames`) and tests run with `animScale = 0`.
 
-## 6. Look
+## 7. Look
 - Apple's iPadOS look: Inter as the system font, the terminal in DejaVu Sans Mono, dark by
   default, system blue #007aff (light) / #0a84ff (dark), no orange. Books looks like Apple Books
   on iPad (light mode there when asked); the workstation (Soma tab) uses its own wk colours and
   the accent from Soma's settings.
 - Kindle-style Home and paged reading; e-reader calm: instant changes beat slow animations.
 
-## 7. Where to look
+## 8. Where to look
 - Screen and drawing: screen.go (Screen, blitRGBA, Flush), anim.go, fastscroll.go, scroll.go,
   gpuscroll.go, press.go, lift.go.
 - Typing: keyboard.go (keys, repeat), typebar.go (bar above the keyboard), lineedit.go,
