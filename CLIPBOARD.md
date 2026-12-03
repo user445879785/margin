@@ -10,7 +10,7 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 
 ## Claude sign-in code
 ```
-jLlogb31kZyh4XIuULX6DwwqgJTRo9GWakd9P48Kyh97t4Oe#_27z2yhnx15b0rCwUIAw3xqZUSW3W9NUQqu4QSfHM20
+vMJDsTe9CD4qxI3VO81DRu1dHc4LCmN24i5gqghtT1MJ8UhO#kYApyR47qdMUflgzbKOjBPf222UaL6JzNxx08hshZtk
 ```
 
 ## Soma: food and habits, tablet vs phone
