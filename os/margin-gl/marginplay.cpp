@@ -50,10 +50,11 @@ int usleep(unsigned);
 int clock_gettime(int, void *);
 struct pollfd { int fd; short events, revents; };
 int poll(struct pollfd *, unsigned long, int);
+int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
 }
 
-static char out[512];
-#define say(...) do { int n_ = snprintf(out, sizeof out, __VA_ARGS__); write(1, out, n_); } while (0)
+/* Each line is made in a buffer of its own and written at once: the volume thread prints too. */
+#define say(...) do { char out_[512]; int n_ = snprintf(out_, sizeof out_, __VA_ARGS__); write(1, out_, n_); } while (0)
 #define fail(...) do { say("error " __VA_ARGS__); exit(1); } while (0)
 
 struct sp {
@@ -95,9 +96,15 @@ static long ms() {
  * copied through a pipe first: the kernel answers EFAULT for memory that isn't there. */
 static int peek(u32 addr, u32 *w, unsigned n) {
 	static int fd[2] = {-1, -1};
-	if (fd[0] < 0 && pipe(fd) != 0) return 0;
-	if (write(fd[1], (const void *)addr, n * 4) != (long)(n * 4)) return 0;
-	return read(fd[0], w, n * 4) == (long)(n * 4);
+	static volatile int busy; /* both threads peek: one pipe, one at a time */
+	while (__sync_lock_test_and_set(&busy, 1)) usleep(100);
+	int ok = 0;
+	if (fd[0] >= 0 || pipe(fd) == 0) {
+		long r = write(fd[1], (const void *)addr, n * 4);
+		if (r > 0) ok = read(fd[0], w, r) == r && r == (long)(n * 4); /* a part (the rest unmapped): drained */
+	}
+	__sync_lock_release(&busy);
+	return ok;
 }
 static void *refBaseOf(void *obj, unsigned size) {
 	for (unsigned o = 0; o + 8 <= size; o += 4) {
@@ -110,6 +117,145 @@ static void *refBaseOf(void *obj, unsigned size) {
 			return (char *)obj + o;
 		}
 	}
+	return 0;
+}
+
+/* --- the music stream's volume --------------------------------------------------------------
+ * Android's AudioService (Java, not running here) sets every stream's volume at start; without
+ * it AudioPolicyManager's index stays 0 and the music stream is silent (2026-12-04, order 0002:
+ * dumpsys media.audio_flinger showed stream 3 at -Inf). Setting it needs MODIFY_AUDIO_SETTINGS,
+ * which mediaserver asks system_server's "permission" service about, and that isn't running:
+ * the call waited forever ("Waiting to check permission ... from uid=0"). So this helper first
+ * registers a "permission" service of its own that says yes (a BBinder whose onTransact answers
+ * IPermissionController's checkPermission), then sets the volume. All on its own thread, with
+ * its own text buffer: if anything here stalls, the film still plays (silently). */
+static void *soundLibs[3]; /* libbinder, libmedia, libutils */
+static int (*origOnTransact)(void *, u32, const void *, void *, u32);
+static int (*writeInt32)(void *, int);
+static volatile int permAnswered;
+
+static int permOnTransact(void *self, u32 code, const void *data, void *reply, u32 flags) {
+	if (code == 1 /* CHECK_PERMISSION_TRANSACTION */) {
+		writeInt32(reply, 0); /* no exception */
+		writeInt32(reply, 1); /* granted */
+		permAnswered++;
+		return 0;
+	}
+	return origOnTransact(self, code, data, reply, flags);
+}
+
+static void note(const char *fmt, int a, int b, int c, int d) {
+	char buf[200];
+	int n = snprintf(buf, sizeof buf, fmt, a, b, c, d);
+	write(1, buf, n);
+}
+
+/* permissionService registers the yes-saying "permission" service; 0 on success. */
+static int permissionService() {
+	void *binder = soundLibs[0], *utils = soundLibs[2];
+	typedef void (*ctor_t)(void *);
+	typedef void (*s16_t)(void *, const char *);
+	typedef int (*wptr_t)(void *, const void *);
+	typedef sp (*self_t)();
+	typedef sp (*ctxobj_t)(void *, const sp *);
+	typedef int (*transact_t)(void *, u32, const void *, void *, u32);
+	typedef void (*ref_t)(const void *, const void *);
+	ctor_t bbinderNew = (ctor_t)dlsym(binder, "_ZN7android7BBinderC1Ev");
+	void *onT = dlsym(binder, "_ZN7android7BBinder10onTransactEjRKNS_6ParcelEPS1_j");
+	ctor_t parcelNew = (ctor_t)dlsym(binder, "_ZN7android6ParcelC1Ev");
+	wptr_t token = (wptr_t)dlsym(binder, "_ZN7android6Parcel19writeInterfaceTokenERKNS_8String16E");
+	wptr_t str16 = (wptr_t)dlsym(binder, "_ZN7android6Parcel13writeString16ERKNS_8String16E");
+	wptr_t strong = (wptr_t)dlsym(binder, "_ZN7android6Parcel17writeStrongBinderERKNS_2spINS_7IBinderEEE");
+	writeInt32 = (int (*)(void *, int))dlsym(binder, "_ZN7android6Parcel10writeInt32Ei");
+	self_t procSelf = (self_t)dlsym(binder, "_ZN7android12ProcessState4selfEv");
+	ctxobj_t ctxObj = (ctxobj_t)dlsym(binder, "_ZN7android12ProcessState16getContextObjectERKNS_2spINS_7IBinderEEE");
+	transact_t bpTransact = (transact_t)dlsym(binder, "_ZN7android8BpBinder8transactEjRKNS_6ParcelEPS1_j");
+	s16_t String16 = (s16_t)dlsym(utils, "_ZN7android8String16C1EPKc");
+	ref_t incStrong = (ref_t)dlsym(utils, "_ZNK7android7RefBase9incStrongEPKv");
+	if (!bbinderNew || !onT || !parcelNew || !token || !str16 || !strong || !writeInt32 || !procSelf ||
+		!ctxObj || !bpTransact || !String16 || !incStrong) {
+		note("# permission service: a function is missing\n", 0, 0, 0, 0);
+		return -1;
+	}
+	/* A plain BBinder, then its table of virtual functions copied with onTransact replaced. The
+	 * words before the table's start (offsets, type info) come along; RefBase's own table (a
+	 * virtual base) is left as it is. */
+	void *obj = calloc(1, 256);
+	bbinderNew(obj);
+	static u32 table[120];
+	u32 vt = *(u32 *)obj;
+	if (!peek(vt - 8 * 4, table, 120)) {
+		note("# permission service: can't read BBinder's table\n", 0, 0, 0, 0);
+		return -1;
+	}
+	int k = -1;
+	for (int i = 8; i < 120; i++)
+		if (table[i] == (u32)onT) { k = i; break; }
+	if (k < 0) {
+		note("# permission service: onTransact not in BBinder's table\n", 0, 0, 0, 0);
+		return -1;
+	}
+	origOnTransact = (int (*)(void *, u32, const void *, void *, u32))onT;
+	table[k] = (u32)permOnTransact;
+	*(u32 *)obj = (u32)&table[8];
+	void *rb = refBaseOf(obj, 256);
+	if (!rb) {
+		note("# permission service: no RefBase in the BBinder\n", 0, 0, 0, 0);
+		return -1;
+	}
+	incStrong(rb, obj); /* ours, for good */
+	/* servicemanager (handle 0): ADD_SERVICE_TRANSACTION (3) "permission". */
+	sp proc = procSelf();
+	sp none;
+	sp sm = ctxObj(proc.p, &none);
+	if (!sm.p) {
+		note("# permission service: no service manager\n", 0, 0, 0, 0);
+		return -1;
+	}
+	void *data = calloc(1, 512), *reply = calloc(1, 512);
+	parcelNew(data);
+	parcelNew(reply);
+	char ifname[16], name[16];
+	String16(ifname, "android.os.IServiceManager");
+	String16(name, "permission");
+	sp me;
+	me.p = obj;
+	token(data, ifname);
+	str16(data, name);
+	strong(data, &me);
+	writeInt32(data, 0); /* not for isolated processes */
+	int err = bpTransact(sm.p, 3, data, reply, 0);
+	note("# permission service registered (%d, onTransact slot %d)\n", err, k - 8, 0, 0);
+	return err;
+}
+
+static void *soundSetup(void *) {
+	void *media = soundLibs[1];
+	typedef int (*initvol_t)(int, int, int);
+	typedef int (*setidx_t)(int, int, u32);
+	typedef int (*getidx_t)(int, int *, u32);
+	initvol_t initVol = (initvol_t)dlsym(media, "_ZN7android11AudioSystem16initStreamVolumeE19audio_stream_type_tii");
+	setidx_t setIdx = (setidx_t)dlsym(media, "_ZN7android11AudioSystem20setStreamVolumeIndexE19audio_stream_type_tij");
+	getidx_t getIdx = (getidx_t)dlsym(media, "_ZN7android11AudioSystem20getStreamVolumeIndexE19audio_stream_type_tPij");
+	if (!initVol || !setIdx) {
+		note("# no AudioSystem volume calls\n", 0, 0, 0, 0);
+		return 0;
+	}
+	if (permissionService() != 0) {
+		note("# music volume not set (it would wait forever without the permission service)\n", 0, 0, 0, 0);
+		return 0;
+	}
+	long t0 = ms();
+	int before = -1;
+	if (getIdx) getIdx(3, &before, 0x2);
+	int e1 = initVol(3 /* MUSIC */, 0, 15);
+	const u32 devs[] = {0x40000000 /* default */, 0x2 /* speaker */, 0x4 /* headset */, 0x8 /* headphone */};
+	int e2 = 0;
+	for (unsigned i = 0; i < 4; i++) e2 |= setIdx(3, 15, devs[i]);
+	int after = -1;
+	if (getIdx) getIdx(3, &after, 0x2);
+	note("# music volume index %d -> %d (init %d, set %d)\n", before, after, e1, e2);
+	note("# volume set in %d ms, %d permission checks answered\n", (int)(ms() - t0), permAnswered, 0, 0);
 	return 0;
 }
 
@@ -256,27 +402,10 @@ int main(int argc, char **argv) {
 	if (!proc.p) fail("ProcessState::self() returned nothing\n");
 	startThreadPool(proc.p); /* mediaserver's answers (prepared, errors) come in on it */
 
-	/* The music stream's volume. Android's AudioService (Java, not running here) sets it at
-	 * start; without it AudioPolicyManager's index is 0 = silent. Root may set it. */
-	typedef int (*initvol_t)(int, int, int);
-	typedef int (*setidx_t)(int, int, u32);
-	typedef int (*getidx_t)(int, int *, u32);
-	initvol_t initVol = (initvol_t)dlsym(media, "_ZN7android11AudioSystem16initStreamVolumeE19audio_stream_type_tii");
-	setidx_t setIdx = (setidx_t)dlsym(media, "_ZN7android11AudioSystem20setStreamVolumeIndexE19audio_stream_type_tij");
-	getidx_t getIdx = (getidx_t)dlsym(media, "_ZN7android11AudioSystem20getStreamVolumeIndexE19audio_stream_type_tPij");
-	if (initVol && setIdx) {
-		int before = -1;
-		if (getIdx) getIdx(3, &before, 0x2);
-		int e1 = initVol(3 /* MUSIC */, 0, 15);
-		const u32 devs[] = {0x40000000 /* default */, 0x2 /* speaker */, 0x4 /* headset */, 0x8 /* headphone */};
-		int e2 = 0;
-		for (unsigned i = 0; i < 4; i++) e2 |= setIdx(3, 15, devs[i]);
-		int after = -1;
-		if (getIdx) getIdx(3, &after, 0x2);
-		say("# music volume index %d -> %d (init %d, set %d)\n", before, after, e1, e2);
-	} else {
-		say("# no AudioSystem volume calls\n");
-	}
+	/* The music stream's volume, on a thread of its own (a stall there must not stop the film). */
+	soundLibs[0] = binder, soundLibs[1] = media, soundLibs[2] = utils;
+	unsigned long th;
+	if (pthread_create(&th, 0, soundSetup, 0) != 0) say("# couldn't start the volume thread\n");
 
 	/* The layers: the film's, and Margin's controls above it. Hidden until "show". */
 	void *client = calloc(1, 1024);
