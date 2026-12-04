@@ -546,7 +546,10 @@ func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
 	moving := now.Sub(h.lastMove) < 600*time.Millisecond
 	switch v.state {
 	case "seeking", "starting":
-		near := math.Abs(pos-h.target) < 2
+		// Android's seekTo lands on the keyframe before the target, which in a film can be
+		// several seconds early: anything from 12 s before to 2 s after counts, once the
+		// helper has had a moment to take the seek (so the old position isn't taken for it).
+		near := pos > h.target-12 && pos < h.target+2 && now.Sub(h.seekAt) > 400*time.Millisecond
 		if h.keepPaused && near || !h.keepPaused && near && moving || now.Sub(h.seekAt) > 20*time.Second && (moving || h.keepPaused) {
 			v.state, v.pos = "playing", pos
 			if h.keepPaused {

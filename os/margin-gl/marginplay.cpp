@@ -432,6 +432,7 @@ int main(int argc, char **argv) {
 	ANativeWindow *uiWin = uiSurface.p ? windowOf(uiSurface.p) : 0;
 	if (!uiWin) say("# no window for the controls layer: controls won't show over the film\n");
 	unsigned char *mirror = (unsigned char *)calloc(W * H, 4); /* the controls, as Margin sent them */
+	int uiReady = 0, uiFails = 0, uiLocked = 0;
 	say("ready\n");
 
 	/* The player. Its constructor asks AudioFlinger for a session (mediaserver must be up). */
@@ -522,12 +523,31 @@ int main(int argc, char **argv) {
 			for (int r = 0; r < h; r++)
 				if (!readFull(mirror + ((y + r) * W + x) * 4, w * 4)) exit(0);
 			if (!uiWin) continue;
+			if (!uiReady) {
+				/* What ANativeWindow_lock would do, step by step, so a failure says which:
+				 * connect for the processor, buffers it can write, RGBA, the panel's size. */
+				uiReady = 1;
+				int c = uiWin->perform(uiWin, 13 /* API_CONNECT */, 2 /* NATIVE_WINDOW_API_CPU */);
+				if (c) { /* connected already (-EINVAL)? Whatever holds it, nothing else should. */
+					int gone = 0;
+					for (int api = 1; api <= 4; api++)
+						if (!uiWin->perform(uiWin, 14 /* API_DISCONNECT */, api)) gone = api;
+					int c2 = uiWin->perform(uiWin, 13, 2);
+					say("# controls layer: connect %d, disconnected api %d, connect again %d\n", c, gone, c2);
+					c = c2;
+				}
+				int u = uiWin->perform(uiWin, 0 /* SET_USAGE */, 0x33 /* SW_READ_OFTEN | SW_WRITE_OFTEN */);
+				int f = uiWin->perform(uiWin, 9 /* SET_BUFFERS_FORMAT */, 1 /* RGBA_8888 */);
+				int d = uiWin->perform(uiWin, 8 /* SET_BUFFERS_DIMENSIONS */, W, H);
+				say("# controls layer: connect %d, usage %d, format %d, size %d\n", c, u, f, d);
+			}
 			WindowBuffer b;
 			ARect dirty = {x, y, x + w, y + h};
 			if ((err = uiWin->perform(uiWin, 11 /* LOCK */, &b, &dirty))) {
-				say("# controls lock: %d\n", err);
+				if (uiFails++ < 3) say("# controls lock: %d\n", err);
 				continue;
 			}
+			if (!uiLocked++) say("# controls drawn: buffer %dx%d stride %d format %d\n", b.width, b.height, b.stride, b.format);
 			/* The lock may ask for more than was sent (a fresh buffer): the mirror has it all. */
 			int l = dirty.left < 0 ? 0 : dirty.left, t = dirty.top < 0 ? 0 : dirty.top;
 			int rr = dirty.right > b.width ? b.width : dirty.right, bb = dirty.bottom > b.height ? b.height : dirty.bottom;
