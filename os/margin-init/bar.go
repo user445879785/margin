@@ -46,8 +46,8 @@ func (c *console) barColours() (bg, fg color.RGBA) {
 // drawBar paints the status bar: time and date on the left; Wi-Fi, battery percentage and
 // the battery on the right. Caller holds drawMu.
 func (c *console) drawBar() {
-	if !c.screenOn || c.mode == modeVideo && c.vid != nil && !c.locked && c.alarm == "" && c.pinMode == "" {
-		return // a film fills the screen
+	if !c.barShown() {
+		return // screen off, or a film fills the screen
 	}
 	bg, fg := c.barColours()
 	f := apple()
@@ -59,6 +59,7 @@ func (c *console) drawBar() {
 	x0 := 30
 	ui.DrawText(img, f.captionBold, x0, cy, fg, t)
 	ui.DrawText(img, f.caption, x0+ui.TextWidth(f.captionBold, t)+14, cy, fg, now.Format("Mon 2 Jan"))
+	c.paintStats(img, c.statsRect().Min.X, fg) // memory and processor, from the last sample
 
 	// The battery: an outline, filled to the charge (green while charging, red when low).
 	x := c.s.W - 30

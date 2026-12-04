@@ -104,6 +104,7 @@ type console struct {
 	confirm          string        // power button waiting for its second tap
 	wifiBusy         bool
 	lastInput        time.Time // for the screen-off timeout
+	stats            barStats  // the memory and processor readout in the status bar (barstats.go)
 	lib              *library  // reader prefs + progress per book
 	rf               *readerFonts
 	book             *openBook
