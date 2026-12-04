@@ -201,6 +201,7 @@ int main(int argc, char **argv) {
 	typedef sp (*getsurface_t)(const void *);
 	typedef int (*setsize_t)(void *, u32, u32);
 	typedef int (*setposf_t)(void *, float, float);
+	typedef int (*setposi_t)(void *, int, int);
 	typedef int (*setmatrix_t)(void *, float, float, float, float);
 	typedef int (*setcrop_t)(void *, const Rect *);
 	str8_t String8 = (str8_t)need(utils, "_ZN7android7String8C1EPKc");
@@ -216,9 +217,15 @@ int main(int argc, char **argv) {
 	show_t hide = (show_t)need(gui, "_ZN7android14SurfaceControl4hideEv");
 	getsurface_t getSurface = (getsurface_t)need(gui, "_ZNK7android14SurfaceControl10getSurfaceEv");
 	setsize_t setSize = (setsize_t)need(gui, "_ZN7android14SurfaceControl7setSizeEjj");
-	setposf_t setPos = (setposf_t)need(gui, "_ZN7android14SurfaceControl11setPositionEff");
+	/* Android 4.2 has setPosition(int, int) only; the float one came with 4.3 (2026-12-04: asking
+	 * for the float one alone stopped the helper at start). */
+	setposf_t setPosF = (setposf_t)dlsym(gui, "_ZN7android14SurfaceControl11setPositionEff");
+	setposi_t setPosI = (setposi_t)dlsym(gui, "_ZN7android14SurfaceControl11setPositionEii");
+	if (!setPosF && !setPosI) fail("no SurfaceControl::setPosition\n");
 	setmatrix_t setMatrix = (setmatrix_t)dlsym(gui, "_ZN7android14SurfaceControl9setMatrixEffff");
 	setcrop_t setCrop = (setcrop_t)dlsym(gui, "_ZN7android14SurfaceControl7setCropERKNS_4RectE");
+	if (!setMatrix) say("# no SurfaceControl::setMatrix: the picture can't be turned\n");
+	if (!setCrop) say("# no SurfaceControl::setCrop: the controls layer shows whole\n");
 	getsurface_t getST = (getsurface_t)either(gui, "_ZN7android7Surface17getSurfaceTextureEv",
 		"_ZNK7android7Surface17getSurfaceTextureEv", "_ZNK7android20SurfaceTextureClient19getISurfaceTextureEv");
 
@@ -368,15 +375,17 @@ int main(int argc, char **argv) {
 		} else if (is(line, "rect") && n >= 4 && a[2] > 0 && a[3] > 0) {
 			/* Turned half a turn (Playbox's Flip): the matrix turns about the layer's position,
 			 * so the position becomes the far corner. */
+			int px = a[0], py = a[1];
 			openTx();
 			setSize(video.p, a[2], a[3]);
 			if (n >= 5 && a[4] && setMatrix) {
 				setMatrix(video.p, -1, 0, 0, -1);
-				setPos(video.p, a[0] + a[2], a[1] + a[3]);
+				px = a[0] + a[2], py = a[1] + a[3];
 			} else {
 				if (setMatrix) setMatrix(video.p, 1, 0, 0, 1);
-				setPos(video.p, a[0], a[1]);
 			}
+			if (setPosI) setPosI(video.p, px, py);
+			else setPosF(video.p, px, py);
 			closeTx(false);
 		} else if (is(line, "ui") && n >= 4) {
 			int x = a[0], y = a[1], w = a[2], h = a[3];
