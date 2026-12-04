@@ -323,6 +323,116 @@ static ANativeWindow *windowOf(void *surface) {
 	return 0;
 }
 
+
+/* The controls through the GPU, when the processor can't lock the layer (bridge orders
+ * 0003-0004: every step answered 0 but the lock said -22). As marginsf does it: an EGL window
+ * on the layer, the controls as one 1920x1200 texture (rows sent as they change), a quad
+ * drawn over the whole layer and swapped. The texture is premultiplied RGBA, as
+ * SurfaceFlinger blends a layer with alpha. */
+typedef void *EGLDisplay, *EGLConfig, *EGLSurface, *EGLContext;
+static struct {
+	EGLDisplay dpy;
+	EGLSurface surf;
+	int (*swap)(EGLDisplay, EGLSurface);
+	void (*texSub)(u32, int, int, int, int, int, u32, u32, const void *);
+	void (*draw)(u32, int, int);
+	u32 (*error)();
+} gq;
+static int glUI(ANativeWindow *win, int W, int H) {
+	void *egl = dlopen("libEGL.so", 0), *gl = dlopen("libGLESv2.so", 0);
+	if (!egl || !gl) { say("# controls on the GPU: no EGL/GLES library\n"); return -1; }
+#define GLF(lib, name, ...) __typeof__(__VA_ARGS__) name = (__typeof__(__VA_ARGS__))dlsym(lib, #name); if (!name) { say("# controls on the GPU: no " #name "\n"); return -1; }
+	GLF(egl, eglGetDisplay, EGLDisplay (*)(void *))
+	GLF(egl, eglInitialize, int (*)(EGLDisplay, int *, int *))
+	GLF(egl, eglChooseConfig, int (*)(EGLDisplay, const int *, EGLConfig *, int, int *))
+	GLF(egl, eglCreateWindowSurface, EGLSurface (*)(EGLDisplay, EGLConfig, void *, const int *))
+	GLF(egl, eglCreateContext, EGLContext (*)(EGLDisplay, EGLConfig, EGLContext, const int *))
+	GLF(egl, eglMakeCurrent, int (*)(EGLDisplay, EGLSurface, EGLSurface, EGLContext))
+	GLF(egl, eglSwapBuffers, int (*)(EGLDisplay, EGLSurface))
+	GLF(egl, eglGetError, int (*)())
+	GLF(gl, glViewport, void (*)(int, int, int, int))
+	GLF(gl, glCreateShader, u32 (*)(u32))
+	GLF(gl, glShaderSource, void (*)(u32, int, const char **, const int *))
+	GLF(gl, glCompileShader, void (*)(u32))
+	GLF(gl, glGetShaderiv, void (*)(u32, u32, int *))
+	GLF(gl, glCreateProgram, u32 (*)())
+	GLF(gl, glAttachShader, void (*)(u32, u32))
+	GLF(gl, glBindAttribLocation, void (*)(u32, u32, const char *))
+	GLF(gl, glLinkProgram, void (*)(u32))
+	GLF(gl, glUseProgram, void (*)(u32))
+	GLF(gl, glGetUniformLocation, int (*)(u32, const char *))
+	GLF(gl, glUniform1i, void (*)(int, int))
+	GLF(gl, glEnableVertexAttribArray, void (*)(u32))
+	GLF(gl, glVertexAttribPointer, void (*)(u32, int, u32, unsigned char, int, const void *))
+	GLF(gl, glGenTextures, void (*)(int, u32 *))
+	GLF(gl, glBindTexture, void (*)(u32, u32))
+	GLF(gl, glTexParameteri, void (*)(u32, u32, int))
+	GLF(gl, glTexImage2D, void (*)(u32, int, int, int, int, int, u32, u32, const void *))
+	GLF(gl, glTexSubImage2D, void (*)(u32, int, int, int, int, int, u32, u32, const void *))
+	GLF(gl, glDrawArrays, void (*)(u32, int, int))
+	GLF(gl, glDisable, void (*)(u32))
+	GLF(gl, glGetError, u32 (*)())
+#undef GLF
+	EGLDisplay dpy = eglGetDisplay(0);
+	if (!eglInitialize(dpy, 0, 0)) { say("# controls on the GPU: eglInitialize 0x%x\n", eglGetError()); return -1; }
+	const int cfgAttr[] = {0x3033, 4, 0x3040, 4, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038};
+	EGLConfig cfg;
+	int n = 0;
+	if (!eglChooseConfig(dpy, cfgAttr, &cfg, 1, &n) || n < 1) { say("# controls on the GPU: eglChooseConfig 0x%x\n", eglGetError()); return -1; }
+	EGLSurface surf = eglCreateWindowSurface(dpy, cfg, win, 0);
+	if (!surf) { say("# controls on the GPU: eglCreateWindowSurface 0x%x\n", eglGetError()); return -1; }
+	const int ctxAttr[] = {0x3098, 2, 0x3038};
+	EGLContext ctx = eglCreateContext(dpy, cfg, 0, ctxAttr);
+	if (!ctx || !eglMakeCurrent(dpy, surf, surf, ctx)) { say("# controls on the GPU: context 0x%x\n", eglGetError()); return -1; }
+	glViewport(0, 0, W, H);
+	const char *src[2] = {
+		"attribute vec2 p; attribute vec2 t; varying highp vec2 uv;"
+		"void main(){ uv = t; gl_Position = vec4(p, 0.0, 1.0); }",
+		"precision highp float; uniform sampler2D img; varying highp vec2 uv;"
+		"void main(){ gl_FragColor = texture2D(img, uv); }"};
+	u32 prog = glCreateProgram();
+	for (int i = 0; i < 2; i++) {
+		u32 sh = glCreateShader(i == 0 ? 0x8B31 : 0x8B30);
+		glShaderSource(sh, 1, &src[i], 0);
+		glCompileShader(sh);
+		int ok = 0;
+		glGetShaderiv(sh, 0x8B81, &ok);
+		if (!ok) { say("# controls on the GPU: shader %d doesn't compile\n", i); return -1; }
+		glAttachShader(prog, sh);
+	}
+	glBindAttribLocation(prog, 0, "p");
+	glBindAttribLocation(prog, 1, "t");
+	glLinkProgram(prog);
+	glUseProgram(prog);
+	glUniform1i(glGetUniformLocation(prog, "img"), 0);
+	/* The layer's top row is the texture's first: GL's y goes up. */
+	static const float quad[16] = {-1, 1, 0, 0, -1, -1, 0, 1, 1, 1, 1, 0, 1, -1, 1, 1};
+	glEnableVertexAttribArray(0);
+	glEnableVertexAttribArray(1);
+	glVertexAttribPointer(0, 2, 0x1406 /* FLOAT */, 0, 16, &quad[0]);
+	glVertexAttribPointer(1, 2, 0x1406, 0, 16, &quad[2]);
+	u32 tex;
+	glGenTextures(1, &tex);
+	glBindTexture(0x0DE1, tex);
+	glTexParameteri(0x0DE1, 0x2801 /* MIN_FILTER */, 0x2600 /* NEAREST */);
+	glTexParameteri(0x0DE1, 0x2800 /* MAG_FILTER */, 0x2600);
+	glTexParameteri(0x0DE1, 0x2802 /* WRAP_S */, 0x812F /* CLAMP_TO_EDGE */);
+	glTexParameteri(0x0DE1, 0x2803 /* WRAP_T */, 0x812F);
+	glTexImage2D(0x0DE1, 0, 0x1908 /* RGBA */, W, H, 0, 0x1908, 0x1401 /* UNSIGNED_BYTE */, 0);
+	glDisable(0x0BE2 /* BLEND: the quad replaces the layer's pixels */);
+	u32 e = glGetError();
+	if (e) { say("# controls on the GPU: GL error 0x%x\n", e); return -1; }
+	gq.dpy = dpy, gq.surf = surf, gq.swap = eglSwapBuffers;
+	gq.texSub = glTexSubImage2D, gq.draw = glDrawArrays, gq.error = glGetError;
+	return 0;
+}
+/* Rows y..y+h of the mirror (whole width) to the texture, then the whole layer redrawn. */
+static void glUIDraw(const unsigned char *mirror, int W, int y, int h) {
+	gq.texSub(0x0DE1, 0, 0, y, W, h, 0x1908, 0x1401, mirror + y * W * 4);
+	gq.draw(5 /* TRIANGLE_STRIP */, 0, 4);
+	gq.swap(gq.dpy, gq.surf);
+}
+
 int main(int argc, char **argv) {
 	if (argc < 2) fail("usage: marginplay <file | HTTP://address>\n");
 	const int W = 1920, H = 1200; /* the panel, as SurfaceFlinger has it (landscape) */
@@ -432,7 +542,7 @@ int main(int argc, char **argv) {
 	ANativeWindow *uiWin = uiSurface.p ? windowOf(uiSurface.p) : 0;
 	if (!uiWin) say("# no window for the controls layer: controls won't show over the film\n");
 	unsigned char *mirror = (unsigned char *)calloc(W * H, 4); /* the controls, as Margin sent them */
-	int uiReady = 0, uiFails = 0, uiLocked = 0;
+	int uiReady = 0, uiLocked = 0, uiGL = 0; /* uiGL: 1 drawn with the GPU, -1 can't draw */
 	say("ready\n");
 
 	/* The player. Its constructor asks AudioFlinger for a session (mediaserver must be up). */
@@ -523,6 +633,12 @@ int main(int argc, char **argv) {
 			for (int r = 0; r < h; r++)
 				if (!readFull(mirror + ((y + r) * W + x) * 4, w * 4)) exit(0);
 			if (!uiWin) continue;
+			if (uiGL == 1) {
+				glUIDraw(mirror, W, y, h);
+				if (!uiLocked++) say("# controls drawn on the GPU\n");
+				continue;
+			}
+			if (uiGL < 0) continue;
 			if (!uiReady) {
 				/* What ANativeWindow_lock would do, step by step, so a failure says which:
 				 * connect for the processor, buffers it can write, RGBA, the panel's size. */
@@ -544,7 +660,14 @@ int main(int argc, char **argv) {
 			WindowBuffer b;
 			ARect dirty = {x, y, x + w, y + h};
 			if ((err = uiWin->perform(uiWin, 11 /* LOCK */, &b, &dirty))) {
-				if (uiFails++ < 3) say("# controls lock: %d\n", err);
+				/* The processor can't have it: let go of the layer and draw with the GPU. */
+				int dc = uiWin->perform(uiWin, 14 /* API_DISCONNECT */, 2 /* CPU */);
+				uiGL = glUI(uiWin, W, H) == 0 ? 1 : -1;
+				say("# controls lock: %d; disconnect %d; on the GPU: %s\n", err, dc, uiGL == 1 ? "yes" : "no");
+				if (uiGL == 1) {
+					glUIDraw(mirror, W, 0, H); /* everything so far */
+					uiLocked++;
+				}
 				continue;
 			}
 			if (!uiLocked++) say("# controls drawn: buffer %dx%d stride %d format %d\n", b.width, b.height, b.stride, b.format);

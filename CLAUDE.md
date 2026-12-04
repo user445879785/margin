@@ -1275,6 +1275,22 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       mp4a-latm, mpeg, vorbis, 3gpp, amr-wb, alac, wma. Order 0002: the permission hang above.
       Bridge tips: margin-init isn't on Alpine's PATH (use /proc/1/root/data/condor/condor-init);
       Android's shell (nc 127.0.0.1 2324) has no `head` (write to /data/condor, read from Alpine).
+      **Orders 0003-0004 (2026-12-04, verified on the tablet):** with the permission service the
+      helper prepares in 0.2-0.3 s by fd and 1.4-1.6 s over "HTTP://127.0.0.1" (the capital scheme
+      works: one GET, no Range); mp4 and mkv, 1080p and 720p, all on OMX.Intel.VideoDecoder.AVC;
+      pause holds; seekTo lands on the keyframe before the target (2 s → 1.05-1.23 s, so Playbox
+      accepts up to 12 s early); end of film reported; mediaserver stopped after, no snd fds left,
+      no tombstone. **Sound heard by the user** (440 Hz AAC test film /root/bbb-sound.mp4; bbb1080.mp4
+      itself has NO sound track): music stream index 0 → 15, AudioFlinger stream 3 at 0 dB, card4
+      pcm0p RUNNING with hw_ptr moving in real time; Android's own RouteManager (in mediaserver)
+      sets the speaker route when the stream starts ('LPE IHF mixer' Mixed, SPK/SPKLO Amp on,
+      IHFAMP_SD_N on), so Margin needn't. The first play after an update lagged once halfway
+      (the order was running dumpsys/alsa_amixer then). **Controls layer:** API_CONNECT(CPU),
+      SET_USAGE, SET_BUFFERS_FORMAT, SET_BUFFERS_DIMENSIONS all answer 0 but perform(LOCK)
+      answers -22 with nothing in the 800-line logcat (the hwcomposer's "isSpriteLayer" lines
+      flood it); the user saw no test band. So marginplay now falls back to the GPU for that
+      layer (disconnect CPU, EGL window + one 1920x1200 RGBA texture, rows uploaded as they
+      change, a full quad swapped: glUI/glUIDraw); "# controls drawn on the GPU" when it works.
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
       `/login` runs the real Claude Code 2.1.112 (claude_code.go; the last plain-JS version, the
       newer ones are 64-bit only) on Alpine's Node.js: it installed and ran on the tablet. The
