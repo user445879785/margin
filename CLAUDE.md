@@ -1247,7 +1247,13 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       shows). Margin's own screen is black under the film; the overlay parts (controls, timeline,
       subtitles, spinner) are laid into the layer by hwRows instead of the screen. It also sets
       the music stream's volume (AudioSystem initStreamVolume + setStreamVolumeIndex 15: without
-      Android's AudioService the index stays 0 = silent; root passes the permission check).
+      Android's AudioService the index stays 0 = silent). **Root does NOT pass Android 4.2's permission
+      checks**: AudioPolicyService asks system_server's "permission" service for MODIFY_AUDIO_SETTINGS
+      even for uid 0, and without system_server ServiceManager logs "Waiting to check permission" and
+      waits forever (order 0002: prepare hung 30 s, music stream -Inf). So marginplay registers its own
+      "permission" service with servicemanager (a BBinder whose vtable copy has onTransact patched,
+      found by its dlsym address; CHECK_PERMISSION = 1 answers exception 0 + 1; ADD_SERVICE = 3 to
+      handle 0, uid 0 may replace a name) and sets the volume on a thread of its own.
       Torrents/streams: Margin's media server address with the scheme in capitals ("HTTP://"):
       mediaserver's INTERNET permission check (which would wait forever for system_server's
       "permission" service) only matches lowercase, stagefright reads it in any case. Local and
@@ -1263,7 +1269,12 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       (a fake helper: the controls layer equals the overlay over black). `margin-init hwplay
       <file> [secs]` now tests the long-lived helper: A by fd (test band, pause, seek, volume, sound
       chip hw_ptr), B the same file over "HTTP://127.0.0.1". **Not yet verified on the tablet**
-      (bridge order 0001 on branch claude/sharp-ride-03eaov).
+      (bridge orders on branch claude/sharp-ride-03eaov). Order 0001 (2026-12-04): Android 4.2's
+      libgui has SurfaceControl::setPosition(int, int) only (Eii, not Eff). Its decoders
+      (media_codecs.xml): hardware for video/avc, mp4v-es, 3gpp, vp8, x-ms-wmv; non-google audio for
+      mp4a-latm, mpeg, vorbis, 3gpp, amr-wb, alac, wma. Order 0002: the permission hang above.
+      Bridge tips: margin-init isn't on Alpine's PATH (use /proc/1/root/data/condor/condor-init);
+      Android's shell (nc 127.0.0.1 2324) has no `head` (write to /data/condor, read from Alpine).
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
       `/login` runs the real Claude Code 2.1.112 (claude_code.go; the last plain-JS version, the
       newer ones are 64-bit only) on Alpine's Node.js: it installed and ran on the tablet. The
