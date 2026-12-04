@@ -78,6 +78,10 @@ type videoProbe struct {
 	rateVal    float64
 	audio      int // the audio stream's index, -1 for none
 	videoCodec string
+	// For the video chip (hwvideo.go): what it can play.
+	audioCodec string
+	pixFmt     string
+	format     string // ffprobe's format_name: "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"...
 }
 
 type videoPlayer struct {
@@ -130,7 +134,8 @@ type videoPlayer struct {
 	scrub                 float64   // the timeline's finger: the time it points at (-1: none)
 	touch                 videoTouch
 	ticker                bool
-	pauseNext             bool // show the next frame, then pause (a seek while paused)
+	pauseNext             bool      // show the next frame, then pause (a seek while paused)
+	hw                    *hwPlayer // the film is on the video chip (hwvideo.go)
 	overlay               []*ovPart
 	ovKey                 string // what the overlay shows (videoOverlayKey): same key = the same parts
 	ovBuilds              int    // overlays drawn, for the frame log
@@ -209,6 +214,7 @@ type probeStream struct {
 	CodecType   string            `json:"codec_type"`
 	CodecName   string            `json:"codec_name"`
 	Width       int               `json:"width"`
+	PixFmt      string            `json:"pix_fmt"`
 	Height      int               `json:"height"`
 	SAR         string            `json:"sample_aspect_ratio"`
 	AvgRate     string            `json:"avg_frame_rate"`
@@ -228,6 +234,7 @@ func probeVideo(ctx context.Context, url string) (*videoProbe, error) {
 		Streams []probeStream `json:"streams"`
 		Format  struct {
 			Duration string `json:"duration"`
+			Name     string `json:"format_name"`
 		} `json:"format"`
 	}
 	if jerr := json.Unmarshal(out, &r); jerr != nil || len(r.Streams) == 0 {
@@ -239,7 +246,11 @@ func probeVideo(ctx context.Context, url string) (*videoProbe, error) {
 		}
 		return nil, fmt.Errorf("%s", msg)
 	}
-	return probeFrom(r.Streams, r.Format.Duration)
+	p, err := probeFrom(r.Streams, r.Format.Duration)
+	if p != nil {
+		p.format = r.Format.Name
+	}
+	return p, err
 }
 
 // probeFrom picks the picture and the sound to play: the first picture (not a cover), and
@@ -255,7 +266,7 @@ func probeFrom(streams []probeStream, duration string) (*videoProbe, error) {
 				continue
 			}
 			found = true
-			p.w, p.h, p.videoCodec = s.Width, s.Height, s.CodecName
+			p.w, p.h, p.videoCodec, p.pixFmt = s.Width, s.Height, s.CodecName, s.PixFmt
 			if a, b, ok := strings.Cut(s.SAR, ":"); ok {
 				x, _ := strconv.ParseFloat(a, 64)
 				y, _ := strconv.ParseFloat(b, 64)
@@ -267,7 +278,7 @@ func probeFrom(streams []probeStream, duration string) (*videoProbe, error) {
 		case "audio":
 			def := s.Disposition["default"] == 1
 			if p.audio < 0 || def && !audioDef {
-				p.audio, audioDef = s.Index, def
+				p.audio, audioDef, p.audioCodec = s.Index, def, s.CodecName
 			}
 		}
 	}
@@ -1273,6 +1284,11 @@ func (c *console) videoPrepare(v *videoPlayer) {
 		fail("This film can't be played: " + err.Error())
 		return
 	}
+	// The tablet's video chip, the way Android played films (hwvideo.go); else the processor.
+	if c.hwTry(v, p, url, audioURL) {
+		return
+	}
+	hwMediaIdle()
 	drawMu.Lock()
 	defer drawMu.Unlock()
 	if c.vid != v {
@@ -1299,6 +1315,10 @@ func (c *console) videoPrepare(v *videoPlayer) {
 func (c *console) videoStart(t float64, keepPaused bool) {
 	v := c.vid
 	if v == nil || v.probe == nil {
+		return
+	}
+	if v.hw != nil {
+		c.hwStart(t, keepPaused)
 		return
 	}
 	if v.run != nil {
@@ -1564,6 +1584,10 @@ func (c *console) videoTicker(v *videoPlayer) {
 				drawMu.Unlock()
 				return
 			}
+			if v.hw != nil {
+				c.hwTick(v)
+				wait = 100 * time.Millisecond
+			}
 			switch {
 			case v.frame == nil && v.state != "failed" || v.state == "seeking" || v.state == "starting":
 				// The spinner alone at every step; the text (and everything live) 4 times a second.
@@ -1628,6 +1652,7 @@ func (c *console) stopVideo() {
 	if v.run != nil {
 		v.run.kill()
 	}
+	c.hwStop(v)
 	v.cancel()
 	c.vid = nil
 	engine.stopPlay(v.req.job)
@@ -1683,6 +1708,15 @@ func (c *console) videoTogglePause() {
 		} else {
 			c.videoStart(v.pos, false)
 		}
+	case v.state == "paused" && v.hw != nil:
+		v.state = "playing"
+		v.hw.send("start")
+		v.hw.lastMove = time.Now()
+		v.ctlUntil = time.Now().Add(ctlShowFor)
+	case v.hw != nil && (v.state == "playing" || v.state == "seeking"):
+		v.state = "paused"
+		v.hw.send("pause")
+		c.videoSavePos()
 	case v.state == "paused":
 		v.state = "playing"
 		if v.run == nil {
@@ -1718,6 +1752,12 @@ func (c *console) videoSeek(t float64) {
 func (c *console) videoRestart() {
 	v := c.vid
 	if v.probe == nil || v.state == "ended" || v.state == "failed" {
+		return
+	}
+	if v.hw != nil {
+		if v.speed != 1 { // the chip's player has no speeds (Android 4.2)
+			c.hwFallback(v, "speed "+strconv.FormatFloat(v.speed, 'g', -1, 64))
+		}
 		return
 	}
 	c.videoStart(v.pos, v.state == "paused")
@@ -1819,6 +1859,9 @@ func (c *console) videoTap(id string) {
 		cfg := pbSettingsNow()
 		cfg.Flip = !cfg.Flip
 		cfg.save()
+		if v.hw != nil {
+			c.hwPlace(v)
+		}
 	case "v:light":
 		v.light = !v.light
 		c.videoRestart()
@@ -1834,6 +1877,9 @@ func (c *console) videoKey(up bool) {
 	cfg.save()
 	if c.vid.run != nil {
 		c.vid.run.volume.Store(int32(cfg.Volume))
+	}
+	if h := c.vid.hw; h != nil {
+		h.send("vol %d", min(cfg.Volume, 100)*10)
 	}
 	c.toastVideo(fmt.Sprintf("Volume %d%%", cfg.Volume))
 	c.videoRedraw()
@@ -1903,6 +1949,9 @@ func (c *console) videoTouch(p TouchPoint) {
 				cfg.Volume = vol
 				if v.run != nil {
 					v.run.volume.Store(int32(vol))
+				}
+				if v.hw != nil {
+					v.hw.send("vol %d", min(vol, 100)*10)
 				}
 			}
 			v.hud, v.hudUntil = fmt.Sprintf("Volume %d%%", vol), time.Now().Add(800*time.Millisecond)
@@ -2099,7 +2148,9 @@ func (c *console) videoOverlay() []*ovPart {
 			pill("v:nextch", "Next Chapter")
 		}
 		if !loading {
-			pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
+			if v.hw == nil { // on the chip the picture is always whole
+				pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
+			}
 			pill("v:speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×")
 			if len(v.subLangs) > 0 {
 				cc := "CC Off"
@@ -2311,6 +2362,10 @@ func (c *console) videoRecompose(y0, y1 int, parts []*ovPart) {
 // videoRecomposeRows is videoRecompose without the flush; false if there was nothing to do.
 func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 	v := c.vid
+	if v.hw != nil { // the film is on the chip's layer: the overlay goes to the layer above it
+		c.hwRows(v, y0, y1, parts)
+		return false
+	}
 	s := c.s
 	flip := pbSettingsNow().Flip
 	W, H := s.fbW, s.fbH
@@ -2589,6 +2644,7 @@ func setupSound() {
 	}
 	if card == soundCardNo() && cloverviewCard() { // the tablet's own chip: Android's routes
 		stopAndroidMedia() // its idle stream stalls every sound (sound_media.go)
+		hwMediaIdle()      // ...also when a film on the video chip started it again (hwvideo.go)
 		if err := routeCloverview(card, d == soundHeadphones); err != nil {
 			log.Printf("playbox: sound route on card %s: %v", card, err)
 		} else {

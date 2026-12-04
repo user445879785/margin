@@ -13,7 +13,7 @@ void __libc_init(){} int snprintf(){return 0;} long write(){return 0;} void *mal
 int usleep(){return 0;} int open(){return 0;} int ioctl(){return 0;} int close(){return 0;}
 int clock_gettime(){return 0;} void exit(){} long read(){return 0;} void *mmap(){return 0;}
 void *memset(){return 0;} void *calloc(){return 0;} long long lseek64(){return 0;}
-int pipe(){return 0;}
+int pipe(){return 0;} void *memcpy(){return 0;} int poll(){return 0;}
 S
 echo 'void *dlopen(){return 0;} void *dlsym(){return 0;} const char *dlerror(){return 0;}' > stubs/libdl.c
 for l in libc libdl; do

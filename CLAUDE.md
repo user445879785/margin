@@ -1236,6 +1236,34 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       wants Playbox to play films this way; another session works on Playbox. If it plays,
       next: the torrent stream (fd of the cache file, or a fake "permission" service so http
       works), controls over the layer, and Playbox using it.
+- [ ] **Playbox plays films on the video chip** (2026-12-04, hwvideo.go, marginplay.cpp, user: "build
+      it into Playbox"). marginplay is now long-lived: `marginplay <file | HTTP://addr>`, stdin
+      commands start/pause/seek ms/vol 0-1000/show/hide/rect x y w h flip/ui x y w h + RGBA bytes/
+      uicrop x y w h/quit, stdout ready/prepared w h dur ms/pos ms playing/error/"# " notes. Two
+      layers over Margin's (0x40000001): the film 0x40000002 (rect = the film's shape fitted to the
+      panel, setMatrix(-1,0,0,-1) for Playbox's Flip) and Margin's controls 0x40000003 (RGBA
+      premultiplied, CPU-drawn with ANativeWindow perform LOCK 11 / UNLOCK_AND_POST 12, a full mirror
+      in the helper; Margin sends only rows that changed, cropped to the ink, hidden when nothing
+      shows). Margin's own screen is black under the film; the overlay parts (controls, timeline,
+      subtitles, spinner) are laid into the layer by hwRows instead of the screen. It also sets
+      the music stream's volume (AudioSystem initStreamVolume + setStreamVolumeIndex 15: without
+      Android's AudioService the index stays 0 = silent; root passes the permission check).
+      Torrents/streams: Margin's media server address with the scheme in capitals ("HTTP://"):
+      mediaserver's INTERNET permission check (which would wait forever for system_server's
+      "permission" service) only matches lowercase, stagefright reads it in any case. Local and
+      saved files go by fd. Used when: Playbox > Settings > Play films on the video chip (on;
+      pbSettings.NoHardware), Draw With the GPU on, video in media_codecs.xml with a non-OMX.google
+      decoder (h264 on this tablet), yuv420p, <= 1920x1088, container mp4/mov (aac mp3 amr),
+      matroska (aac vorbis), webm (vorbis), mpegts (aac mp3), one stream for picture + sound (not
+      YouTube's split ones), speed 1. Else, or on any failure (prepare error, 30 s file / 90 s stream
+      timeout, the helper ending, the chip stopping mid-film), ffmpeg from where it was (hwFallback);
+      3 failures = off until a restart. Waiting for data while playing (position still 2.5 s) shows
+      the spinner. mediaserver is started per film (hwMediaAcquire) and stopped when the last one
+      closes (hwMediaDone + hwMediaIdle; setupSound also stops an idle one). Tests: hwvideo_test.go
+      (a fake helper: the controls layer equals the overlay over black). `margin-init hwplay
+      <file> [secs]` now tests the long-lived helper: A by fd (test band, pause, seek, volume, sound
+      chip hw_ptr), B the same file over "HTTP://127.0.0.1". **Not yet verified on the tablet**
+      (bridge order 0001 on branch claude/sharp-ride-03eaov).
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
       `/login` runs the real Claude Code 2.1.112 (claude_code.go; the last plain-JS version, the
       newer ones are 64-bit only) on Alpine's Node.js: it installed and ran on the tablet. The

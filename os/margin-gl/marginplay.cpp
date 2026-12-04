@@ -5,15 +5,31 @@
  * Android didn't decode films on the processor: its media player (libmedia's MediaPlayer,
  * served by mediaserver: stagefright, the chip's own video decoder through OMX, AudioFlinger
  * for the sound) decoded on the video hardware and posted the frames to a SurfaceFlinger layer,
- * which the display hardware scales. This helper asks for exactly that: a layer of its own on
- * top of Margin's, and a MediaPlayer playing into it, from a file descriptor (no permission
- * check: an http address would need system_server's permission service, which isn't running).
+ * which the display hardware scales. This helper asks for exactly that, and stays running so
+ * Margin can drive it (2026-12-04, Playbox plays films this way):
  *
- *   marginplay <file> [seconds]
+ *   marginplay <file | HTTP://address>
  *
- * Needs SurfaceFlinger and mediaserver running (margin-init hwplay sees to it). Prints what it
- * does on stdout, then the position every half second, and stops after [seconds] (default 30)
- * or at the end of the film. Exiting takes the layer away. Built like marginsf (build.sh).
+ * Two layers over Margin's own (0x40000001): the film (0x40000002) and, above it, Margin's
+ * controls, timeline and subtitles (0x40000003, RGBA, drawn by the processor only when they
+ * change, cropped to what shows, hidden when nothing does). Both start hidden.
+ *
+ * An address is given in capitals ("HTTP://127.0.0.1:..."): mediaserver checks the INTERNET
+ * permission for "http://" (case-sensitive), through system_server's permission service, which
+ * isn't running (the check would wait forever); stagefright itself reads the scheme in any case.
+ *
+ * stdin, one command a line:
+ *   start | pause | seek <ms> | vol <0-1000> | show | hide | quit
+ *   rect <x> <y> <w> <h> <flip>   the film's layer, in the panel's landscape pixels
+ *   ui <x> <y> <w> <h>            then w*h*4 bytes, RGBA premultiplied: part of the controls layer
+ *   uicrop <x> <y> <w> <h>        the part of the controls layer that shows (w 0: none)
+ * stdout, one event a line:
+ *   ready | prepared <w> <h> <duration ms> <ms taken> | pos <ms> <playing 0/1> | error <what>
+ *   lines starting with "# " are notes for the log.
+ * End of stdin (Margin gone) or quit: the player stops and the layers go with the process.
+ *
+ * Needs SurfaceFlinger and mediaserver running (margin-init starts mediaserver). Built like
+ * marginsf (build.sh).
  */
 typedef unsigned int u32;
 
@@ -25,17 +41,20 @@ int pipe(int *);
 int open(const char *, int, ...);
 long long lseek64(int, long long, int);
 void *calloc(unsigned, unsigned);
+void *memcpy(void *, const void *, unsigned);
 void *dlopen(const char *, int);
 void *dlsym(void *, const char *);
 const char *dlerror(void);
 void exit(int);
 int usleep(unsigned);
 int clock_gettime(int, void *);
+struct pollfd { int fd; short events, revents; };
+int poll(struct pollfd *, unsigned long, int);
 }
 
 static char out[512];
 #define say(...) do { int n_ = snprintf(out, sizeof out, __VA_ARGS__); write(1, out, n_); } while (0)
-#define fail(...) do { say("marginplay: " __VA_ARGS__); exit(1); } while (0)
+#define fail(...) do { say("error " __VA_ARGS__); exit(1); } while (0)
 
 struct sp {
 	void *p;
@@ -61,11 +80,6 @@ static void *either(void *h, const char *a, const char *b, const char *c) {
 	if (!p) fail("none of %s / %s / %s\n", a, b ? b : "-", c ? c : "-");
 	return p;
 }
-static int num(const char *s) {
-	int n = 0;
-	while (*s >= '0' && *s <= '9') n = n * 10 + (*s++ - '0');
-	return n;
-}
 static long ms() {
 	struct { long s, ns; } t;
 	clock_gettime(1 /* CLOCK_MONOTONIC */, &t);
@@ -75,8 +89,8 @@ static long ms() {
 /* RefBase's layout (Android 4.2): a vtable pointer, then mRefs, a weakref_impl laid out as
  * mStrong, mWeak, mBase (the RefBase it belongs to), mFlags. MediaPlayer reaches RefBase
  * through virtual inheritance, so where its RefBase part sits isn't known here: it's the word
- * pair whose mRefs points back at it, with a fresh object's counts (strong 1<<28, weak 0). */
-/* Words in the object that aren't pointers can look like one (2026-12-03: the float 1.0f,
+ * pair whose mRefs points back at it (found at +116 on the tablet, strong 1<<28, weak 1).
+ * Words in the object that aren't pointers can look like one (2026-12-03: the float 1.0f,
  * 0x3f800000, a default volume, was followed into unmapped memory: SIGSEGV). So a candidate is
  * copied through a pipe first: the kernel answers EFAULT for memory that isn't there. */
 static int peek(u32 addr, u32 *w, unsigned n) {
@@ -85,29 +99,91 @@ static int peek(u32 addr, u32 *w, unsigned n) {
 	if (write(fd[1], (const void *)addr, n * 4) != (long)(n * 4)) return 0;
 	return read(fd[0], w, n * 4) == (long)(n * 4);
 }
-/* The back pointer (mBase == this part) is what identifies it; the counts are only reported
- * (2026-12-03, order 0004: no match with the counts required and a 1024-byte window). With
- * show set, every word that points at readable memory is printed, to see the layout. */
-static void *refBaseOf(void *obj, unsigned size, int show) {
+static void *refBaseOf(void *obj, unsigned size) {
 	for (unsigned o = 0; o + 8 <= size; o += 4) {
 		u32 refs = *(u32 *)((char *)obj + o + 4);
 		if (refs < 0x10000 || (refs & 3)) continue;
 		u32 w[4];
 		if (!peek(refs, w, 4)) continue;
-		if (show)
-			say("  +%u: %08x -> %08x %08x %08x %08x\n", o + 4, refs, w[0], w[1], w[2], w[3]);
-		else if (w[2] == (u32)((char *)obj + o)) {
-			say("RefBase at +%u: strong %08x weak %08x flags %08x\n", o, w[0], w[1], w[3]);
+		if (w[2] == (u32)((char *)obj + o)) {
+			say("# RefBase at +%u: strong %08x weak %08x\n", o, w[0], w[1]);
 			return (char *)obj + o;
 		}
 	}
 	return 0;
 }
 
+/* stdin, read a line at a time (commands are short; the controls' pixels follow a "ui" line). */
+static int readFull(void *p, unsigned n) {
+	char *c = (char *)p;
+	while (n > 0) {
+		long r = read(0, c, n);
+		if (r <= 0) return 0;
+		c += r, n -= r;
+	}
+	return 1;
+}
+static int readLine(char *line, unsigned size) {
+	unsigned n = 0;
+	for (;;) {
+		char ch;
+		if (read(0, &ch, 1) != 1) return 0;
+		if (ch == '\n') break;
+		if (n + 1 < size) line[n++] = ch;
+	}
+	line[n] = 0;
+	return 1;
+}
+/* The numbers after the command word. */
+static int args(const char *s, int *v, int max) {
+	int n = 0;
+	while (*s && *s != ' ') s++;
+	while (*s && n < max) {
+		while (*s == ' ') s++;
+		if (!*s) break;
+		int neg = *s == '-', x = 0;
+		if (neg) s++;
+		while (*s >= '0' && *s <= '9') x = x * 10 + (*s++ - '0');
+		v[n++] = neg ? -x : x;
+		while (*s && *s != ' ') s++;
+	}
+	return n;
+}
+static int is(const char *line, const char *word) {
+	while (*word && *line == *word) line++, word++;
+	return !*word && (*line == 0 || *line == ' ');
+}
+
+/* ANativeWindow (Android 4.2 system/window.h), for drawing the controls layer with the
+ * processor: perform(NATIVE_WINDOW_LOCK = 11 / UNLOCK_AND_POST = 12), as ANativeWindow_lock. */
+struct ANativeWindow {
+	u32 magic, version, reserved[4];
+	void *incRef, *decRef;
+	u32 flags;
+	int minSwap, maxSwap;
+	float xdpi, ydpi;
+	long oem[4];
+	void *setSwapInterval, *dequeueOld, *lockOld, *queueOld, *query;
+	int (*perform)(ANativeWindow *, int, ...);
+};
+struct WindowBuffer { int width, height, stride, format; void *bits; u32 reserved[6]; };
+struct ARect { int left, top, right, bottom; };
+struct Rect { int left, top, right, bottom; };
+
+static ANativeWindow *windowOf(void *surface) {
+	for (int off = 0; off <= 64; off += 4)
+		if (*(u32 *)((char *)surface + off) == 0x5f776e64 /* '_wnd' */)
+			return (ANativeWindow *)((char *)surface + off);
+	return 0;
+}
+
 int main(int argc, char **argv) {
-	if (argc < 2) fail("usage: marginplay <file> [seconds]\n");
-	int seconds = argc > 2 ? num(argv[2]) : 30;
+	if (argc < 2) fail("usage: marginplay <file | HTTP://address>\n");
 	const int W = 1920, H = 1200; /* the panel, as SurfaceFlinger has it (landscape) */
+	const char *src = argv[1];
+	int isURL = 0;
+	for (const char *s = src; *s; s++)
+		if (s[0] == ':' && s[1] == '/' && s[2] == '/') { isURL = 1; break; }
 
 	void *utils = lib("libutils.so"), *binder = lib("libbinder.so"), *gui = lib("libgui.so");
 	void *media = lib("libmedia.so");
@@ -125,6 +201,8 @@ int main(int argc, char **argv) {
 	typedef sp (*getsurface_t)(const void *);
 	typedef int (*setsize_t)(void *, u32, u32);
 	typedef int (*setposf_t)(void *, float, float);
+	typedef int (*setmatrix_t)(void *, float, float, float, float);
+	typedef int (*setcrop_t)(void *, const Rect *);
 	str8_t String8 = (str8_t)need(utils, "_ZN7android7String8C1EPKc");
 	ref_t incStrong = (ref_t)need(utils, "_ZNK7android7RefBase9incStrongEPKv");
 	self_t procSelf = (self_t)need(binder, "_ZN7android12ProcessState4selfEv");
@@ -135,109 +213,203 @@ int main(int argc, char **argv) {
 	close_t closeTx = (close_t)need(gui, "_ZN7android21SurfaceComposerClient22closeGlobalTransactionEb");
 	setlayer_t setLayer = (setlayer_t)need(gui, "_ZN7android14SurfaceControl8setLayerEi");
 	show_t show = (show_t)need(gui, "_ZN7android14SurfaceControl4showEv");
+	show_t hide = (show_t)need(gui, "_ZN7android14SurfaceControl4hideEv");
 	getsurface_t getSurface = (getsurface_t)need(gui, "_ZNK7android14SurfaceControl10getSurfaceEv");
 	setsize_t setSize = (setsize_t)need(gui, "_ZN7android14SurfaceControl7setSizeEjj");
-	setposf_t setPos = (setposf_t)dlsym(gui, "_ZN7android14SurfaceControl11setPositionEff");
+	setposf_t setPos = (setposf_t)need(gui, "_ZN7android14SurfaceControl11setPositionEff");
+	setmatrix_t setMatrix = (setmatrix_t)dlsym(gui, "_ZN7android14SurfaceControl9setMatrixEffff");
+	setcrop_t setCrop = (setcrop_t)dlsym(gui, "_ZN7android14SurfaceControl7setCropERKNS_4RectE");
 	getsurface_t getST = (getsurface_t)either(gui, "_ZN7android7Surface17getSurfaceTextureEv",
 		"_ZNK7android7Surface17getSurfaceTextureEv", "_ZNK7android20SurfaceTextureClient19getISurfaceTextureEv");
 
 	typedef int (*fd_t)(void *, int, long long, long long);
+	typedef int (*url_t)(void *, const char *, const void *);
 	typedef int (*st_t)(void *, const sp *);
 	typedef int (*call_t)(void *);
 	typedef int (*geti_t)(void *, int *);
+	typedef int (*seti_t)(void *, int);
+	typedef int (*vol_t)(void *, float, float);
 	ctor_t mpNew = (ctor_t)need(media, "_ZN7android11MediaPlayerC1Ev");
 	fd_t setFD = (fd_t)need(media, "_ZN7android11MediaPlayer13setDataSourceEixx");
+	url_t setURL = (url_t)need(media, "_ZN7android11MediaPlayer13setDataSourceEPKcPKNS_11KeyedVectorINS_7String8ES4_EE");
 	st_t setST = (st_t)need(media, "_ZN7android11MediaPlayer22setVideoSurfaceTextureERKNS_2spINS_15ISurfaceTextureEEE");
 	call_t prepare = (call_t)need(media, "_ZN7android11MediaPlayer7prepareEv");
 	call_t start = (call_t)need(media, "_ZN7android11MediaPlayer5startEv");
+	call_t pause = (call_t)need(media, "_ZN7android11MediaPlayer5pauseEv");
 	call_t stop = (call_t)need(media, "_ZN7android11MediaPlayer4stopEv");
+	seti_t seekTo = (seti_t)need(media, "_ZN7android11MediaPlayer6seekToEi");
+	vol_t setVolume = (vol_t)need(media, "_ZN7android11MediaPlayer9setVolumeEff");
 	geti_t getPos = (geti_t)need(media, "_ZN7android11MediaPlayer18getCurrentPositionEPi");
 	geti_t getDur = (geti_t)need(media, "_ZN7android11MediaPlayer11getDurationEPi");
 	geti_t getVW = (geti_t)need(media, "_ZN7android11MediaPlayer13getVideoWidthEPi");
 	geti_t getVH = (geti_t)need(media, "_ZN7android11MediaPlayer14getVideoHeightEPi");
 	call_t isPlaying = (call_t)need(media, "_ZN7android11MediaPlayer9isPlayingEv");
-	say("libraries found\n");
-
-	int fd = open(argv[1], 0 /* O_RDONLY */);
-	if (fd < 0) fail("can't open %s\n", argv[1]);
-	long long size = lseek64(fd, 0, 2 /* SEEK_END */);
-	lseek64(fd, 0, 0);
-	say("file: %s, %lld bytes\n", argv[1], size);
 
 	sp proc = procSelf();
 	if (!proc.p) fail("ProcessState::self() returned nothing\n");
 	startThreadPool(proc.p); /* mediaserver's answers (prepared, errors) come in on it */
 
-	/* The layer: full screen, above Margin's (0x40000001), black until the first frame. */
+	/* The music stream's volume. Android's AudioService (Java, not running here) sets it at
+	 * start; without it AudioPolicyManager's index is 0 = silent. Root may set it. */
+	typedef int (*initvol_t)(int, int, int);
+	typedef int (*setidx_t)(int, int, u32);
+	typedef int (*getidx_t)(int, int *, u32);
+	initvol_t initVol = (initvol_t)dlsym(media, "_ZN7android11AudioSystem16initStreamVolumeE19audio_stream_type_tii");
+	setidx_t setIdx = (setidx_t)dlsym(media, "_ZN7android11AudioSystem20setStreamVolumeIndexE19audio_stream_type_tij");
+	getidx_t getIdx = (getidx_t)dlsym(media, "_ZN7android11AudioSystem20getStreamVolumeIndexE19audio_stream_type_tPij");
+	if (initVol && setIdx) {
+		int before = -1;
+		if (getIdx) getIdx(3, &before, 0x2);
+		int e1 = initVol(3 /* MUSIC */, 0, 15);
+		const u32 devs[] = {0x40000000 /* default */, 0x2 /* speaker */, 0x4 /* headset */, 0x8 /* headphone */};
+		int e2 = 0;
+		for (unsigned i = 0; i < 4; i++) e2 |= setIdx(3, 15, devs[i]);
+		int after = -1;
+		if (getIdx) getIdx(3, &after, 0x2);
+		say("# music volume index %d -> %d (init %d, set %d)\n", before, after, e1, e2);
+	} else {
+		say("# no AudioSystem volume calls\n");
+	}
+
+	/* The layers: the film's, and Margin's controls above it. Hidden until "show". */
 	void *client = calloc(1, 1024);
 	newClient(client);
 	incStrong(client, client);
-	char name[16];
+	char name[16], uiName[16];
 	String8(name, "marginplay");
-	sp control = createSurface(client, name, W, H, 2 /* RGBX_8888 */, 0);
-	if (!control.p) fail("createSurface returned nothing (is SurfaceFlinger running?)\n");
+	String8(uiName, "marginplay-ui");
+	sp video = createSurface(client, name, W, H, 2 /* RGBX_8888 */, 0);
+	if (!video.p) fail("createSurface returned nothing (is SurfaceFlinger running?)\n");
+	sp ui = createSurface(client, uiName, W, H, 1 /* RGBA_8888 */, 0);
+	if (!ui.p) fail("createSurface (controls) returned nothing\n");
 	openTx();
-	setLayer(control.p, 0x40000002);
-	show(control.p);
+	setLayer(video.p, 0x40000002);
+	setLayer(ui.p, 0x40000003);
+	hide(video.p);
+	hide(ui.p);
 	closeTx(false);
-	sp surface = getSurface(control.p);
+	sp surface = getSurface(video.p);
 	if (!surface.p) fail("getSurface returned nothing\n");
 	sp st = getST(surface.p);
 	if (!st.p) fail("no ISurfaceTexture for the layer\n");
-	say("layer up\n");
+	sp uiSurface = getSurface(ui.p);
+	ANativeWindow *uiWin = uiSurface.p ? windowOf(uiSurface.p) : 0;
+	if (!uiWin) say("# no window for the controls layer: controls won't show over the film\n");
+	unsigned char *mirror = (unsigned char *)calloc(W * H, 4); /* the controls, as Margin sent them */
+	say("ready\n");
 
 	/* The player. Its constructor asks AudioFlinger for a session (mediaserver must be up). */
 	unsigned mpSize = 4096;
 	void *mp = calloc(1, mpSize);
-	long t0 = ms();
 	mpNew(mp);
-	void *rb = refBaseOf(mp, mpSize, 0);
-	if (!rb) {
-		say("player object at %08x; words pointing at readable memory:\n", (u32)mp);
-		refBaseOf(mp, mpSize, 1);
-		fail("couldn't find the player's reference count\n");
-	}
+	void *rb = refBaseOf(mp, mpSize);
+	if (!rb) fail("couldn't find the player's reference count\n");
 	incStrong(rb, mp); /* ours: it lives until we exit */
-	say("player made in %ld ms (RefBase at +%d)\n", ms() - t0, (int)((char *)rb - (char *)mp));
-	int err = setFD(mp, fd, 0, size);
-	if (err) fail("setDataSource: error %d\n", err);
+	int err;
+	if (isURL) {
+		err = setURL(mp, src, 0);
+	} else {
+		int fd = open(src, 0 /* O_RDONLY */);
+		if (fd < 0) fail("can't open %s\n", src);
+		long long size = lseek64(fd, 0, 2 /* SEEK_END */);
+		lseek64(fd, 0, 0);
+		err = setFD(mp, fd, 0, size);
+	}
+	if (err) fail("setDataSource: %d\n", err);
 	err = setST(mp, &st);
-	if (err) fail("setVideoSurfaceTexture: error %d\n", err);
-	t0 = ms();
+	if (err) fail("setVideoSurfaceTexture: %d\n", err);
+	long t0 = ms();
 	err = prepare(mp);
-	if (err) fail("prepare: error %d\n", err);
+	if (err) fail("prepare: %d\n", err);
 	int vw = 0, vh = 0, dur = 0;
 	getVW(mp, &vw);
 	getVH(mp, &vh);
 	getDur(mp, &dur);
-	say("prepared in %ld ms: %dx%d, %d s\n", ms() - t0, vw, vh, dur / 1000);
+	say("prepared %d %d %d %ld\n", vw, vh, dur, ms() - t0);
 
-	/* The film's shape, as large as fits, centred (the hardware scales each frame to the layer). */
-	if (vw > 0 && vh > 0) {
-		int lw = W, lh = W * vh / vw;
-		if (lh > H) lh = H, lw = H * vw / vh;
-		lw &= ~1, lh &= ~1;
-		openTx();
-		setSize(control.p, lw, lh);
-		if (setPos) setPos(control.p, (W - lw) / 2, (H - lh) / 2);
-		closeTx(false);
-		say("layer %dx%d at %d,%d\n", lw, lh, (W - lw) / 2, (H - lh) / 2);
-	}
-	err = start(mp);
-	if (err) fail("start: error %d\n", err);
-	say("playing\n");
-	long end = ms() + seconds * 1000L;
-	int last = -1, still = 0;
-	while (ms() < end) {
-		usleep(500000);
-		int pos = 0;
-		getPos(mp, &pos);
-		say("t %d.%d s%s\n", pos / 1000, pos % 1000 / 100, isPlaying(mp) ? "" : " (not playing)");
-		still = pos == last ? still + 1 : 0;
-		last = pos;
-		if (still >= 6) { say("stopped moving\n"); break; }
+	int started = 0;
+	long nextPos = 0;
+	char line[128];
+	for (;;) {
+		long now = ms();
+		if (started && now >= nextPos) {
+			int pos = 0;
+			getPos(mp, &pos);
+			say("pos %d %d\n", pos, isPlaying(mp) ? 1 : 0);
+			nextPos = now + 250;
+		}
+		struct pollfd pf = {0, 1 /* POLLIN */, 0};
+		int wait = started ? (int)(nextPos - now) : 1000;
+		if (wait < 0) wait = 0;
+		if (poll(&pf, 1, wait) <= 0) continue;
+		if (!readLine(line, sizeof line)) break; /* Margin is gone */
+		int a[5] = {0, 0, 0, 0, 0};
+		int n = args(line, a, 5);
+		if (is(line, "quit")) {
+			break;
+		} else if (is(line, "start")) {
+			if ((err = start(mp))) say("# start: %d\n", err);
+			started = 1, nextPos = 0;
+		} else if (is(line, "pause")) {
+			if ((err = pause(mp))) say("# pause: %d\n", err);
+			nextPos = 0;
+		} else if (is(line, "seek") && n >= 1) {
+			if ((err = seekTo(mp, a[0]))) say("# seek: %d\n", err);
+			nextPos = 0;
+		} else if (is(line, "vol") && n >= 1) {
+			float v = a[0] / 1000.0f;
+			setVolume(mp, v, v);
+		} else if (is(line, "show") || is(line, "hide")) {
+			int on = is(line, "show");
+			openTx();
+			(on ? show : hide)(video.p);
+			if (!on) hide(ui.p);
+			closeTx(false);
+		} else if (is(line, "rect") && n >= 4 && a[2] > 0 && a[3] > 0) {
+			/* Turned half a turn (Playbox's Flip): the matrix turns about the layer's position,
+			 * so the position becomes the far corner. */
+			openTx();
+			setSize(video.p, a[2], a[3]);
+			if (n >= 5 && a[4] && setMatrix) {
+				setMatrix(video.p, -1, 0, 0, -1);
+				setPos(video.p, a[0] + a[2], a[1] + a[3]);
+			} else {
+				if (setMatrix) setMatrix(video.p, 1, 0, 0, 1);
+				setPos(video.p, a[0], a[1]);
+			}
+			closeTx(false);
+		} else if (is(line, "ui") && n >= 4) {
+			int x = a[0], y = a[1], w = a[2], h = a[3];
+			if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > W || y + h > H) fail("ui: bad rectangle %s\n", line);
+			for (int r = 0; r < h; r++)
+				if (!readFull(mirror + ((y + r) * W + x) * 4, w * 4)) exit(0);
+			if (!uiWin) continue;
+			WindowBuffer b;
+			ARect dirty = {x, y, x + w, y + h};
+			if ((err = uiWin->perform(uiWin, 11 /* LOCK */, &b, &dirty))) {
+				say("# controls lock: %d\n", err);
+				continue;
+			}
+			/* The lock may ask for more than was sent (a fresh buffer): the mirror has it all. */
+			int l = dirty.left < 0 ? 0 : dirty.left, t = dirty.top < 0 ? 0 : dirty.top;
+			int rr = dirty.right > b.width ? b.width : dirty.right, bb = dirty.bottom > b.height ? b.height : dirty.bottom;
+			if (rr > W) rr = W;
+			if (bb > H) bb = H;
+			for (int r = t; r < bb; r++)
+				memcpy((char *)b.bits + (r * b.stride + l) * 4, mirror + (r * W + l) * 4, (rr - l) * 4);
+			uiWin->perform(uiWin, 12 /* UNLOCK_AND_POST */);
+		} else if (is(line, "uicrop") && n >= 4) {
+			openTx();
+			if (a[2] <= 0 || a[3] <= 0) {
+				hide(ui.p);
+			} else {
+				Rect r = {a[0], a[1], a[0] + a[2], a[1] + a[3]};
+				if (setCrop) setCrop(ui.p, &r);
+				show(ui.p);
+			}
+			closeTx(false);
+		}
 	}
 	stop(mp);
-	say("done\n");
 	exit(0);
 }

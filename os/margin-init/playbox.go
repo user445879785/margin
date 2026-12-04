@@ -112,6 +112,7 @@ type pbSettings struct {
 	Sort        string `json:"sourceSort,omitempty"`
 	SortChosen  bool   `json:"sourceSortChosen,omitempty"` // picked by hand since "Starts Fastest" came
 	SkipSilence bool   `json:"skipSilence,omitempty"`      // podcasts: quiet stretches shortened
+	NoHardware  bool   `json:"noVideoHardware,omitempty"`  // films always on the processor (hwvideo.go)
 }
 
 var pbClientOnce sync.Once
@@ -1706,7 +1707,7 @@ func (c *console) pbSettingsPage() *page {
 	foot("Applies at once to Discover and Library.")
 
 	head("Player")
-	rows = groupRows(img, mx, y, gw, 4, 110)
+	rows = groupRows(img, mx, y, gw, 5, 110)
 	apText(img, f.body, rows[0].Min.X+30, rows[0].Min.Y+68, apLabel, "Brightness / volume swipe")
 	sw := iosSwitch(img, rows[0].Max.X-24, (rows[0].Min.Y+rows[0].Max.Y)/2, !cfg.NoGestures, apDark)
 	p.buttons = append(p.buttons, button{"pb:gestures", sw.Inset(-14)})
@@ -1723,8 +1724,11 @@ func (c *console) pbSettingsPage() *page {
 		apTextCenter(img, f.title, (br.Min.X+br.Max.X)/2, (br.Min.Y+br.Max.Y)/2-2, apBlue, b.label)
 		p.buttons = append(p.buttons, button{b.id, br})
 	}
-	y = rows[3].Max.Y
-	foot("Left side: swipe up or down to change the screen's brightness. Right side: the volume. The volume keys change the volume while a film plays. Turn the tablet on its side to watch; if the picture is upside down, switch Turn the picture.")
+	apText(img, f.body, rows[4].Min.X+30, rows[4].Min.Y+68, apLabel, "Play films on the video chip")
+	sw = iosSwitch(img, rows[4].Max.X-24, (rows[4].Min.Y+rows[4].Max.Y)/2, !cfg.NoHardware, apDark)
+	p.buttons = append(p.buttons, button{"pb:hw", sw.Inset(-14)})
+	y = rows[4].Max.Y
+	foot("The video chip plays H.264 films smoothly (as Android did) when Draw With the GPU is on; other films, and anything it can't play, go to the processor. Left side: swipe up or down to change the screen's brightness. Right side: the volume. The volume keys change the volume while a film plays. Turn the tablet on its side to watch; if the picture is upside down, switch Turn the picture.")
 
 	head("Subtitles")
 	langs := []string{"", "ara", "fre", "eng", "spa", "ger", "ita", "por", "tur"}
@@ -2041,6 +2045,10 @@ func (c *console) playboxTap(id string) bool {
 	case id == "pb:light":
 		cfg := pbSettingsNow()
 		cfg.Sharp = !cfg.Sharp
+		cfg.save()
+	case id == "pb:hw":
+		cfg := pbSettingsNow()
+		cfg.NoHardware = !cfg.NoHardware
 		cfg.save()
 	case id == "pb:flip":
 		cfg := pbSettingsNow()

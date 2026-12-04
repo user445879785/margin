@@ -1,0 +1,767 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"image"
+	"io"
+	"log"
+	"math"
+	"net/url"
+	"os"
+	"os/exec"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Films on the tablet's video chip (2026-12-04; user: Android played 1080p smoothly, "use the
+// same way Android does"). Android's own media player (mediaserver: stagefright, the chip's
+// decoder through OMX, AudioFlinger for the sound) decodes the film and shows it on a
+// SurfaceFlinger layer the display hardware scales: the processor hardly works. marginplay
+// (os/margin-gl/marginplay.cpp) drives it and stays running; this file is Playbox's side.
+//
+// Layers, bottom to top: Margin's screen (marginsf, 0x40000001, black under the film), the
+// film (0x40000002), Margin's controls, timeline, subtitles and spinner (0x40000003, RGBA,
+// sent only where they change and cropped to what shows). Touches still come to Margin.
+//
+// Used when: Playbox > Settings > Play films on the video chip is on, Margin draws with the GPU
+// (SurfaceFlinger runs; without it nothing reaches the panel), the film's picture and sound are
+// ones the chip and stagefright read (media_codecs.xml, hwCodecsOK), one stream carries both
+// (not YouTube's separate sound), speed 1. Anything that fails goes to the processor
+// (ffmpeg) where it was. Android's media server runs only while such a film is open: idle, it
+// holds the sound chip and stalls Margin's own sound (sound_media.go).
+
+// hwCommand makes the helper's command (hwplay_linux.go); tests replace it.
+var hwCommand = hwHelperCommand
+
+// hwFrame stands for "a picture is on screen" (v.frame != nil) while the chip shows it.
+var hwFrame = []byte{}
+
+// hwPrepareFile / hwPrepareStream: how long the chip may take to open a film.
+var (
+	hwPrepareFile   = 30 * time.Second
+	hwPrepareStream = 90 * time.Second
+)
+
+// hwAvailable: the tablet (Android's linker is there); tests replace it.
+var hwAvailable = func() bool {
+	_, err := os.Stat("/system/bin/linker")
+	return err == nil
+}
+
+// hwGPU: Margin draws through SurfaceFlinger (without it nothing the chip shows reaches the
+// panel); tests replace it.
+var hwGPU = func(c *console) bool { return c.gpu != nil }
+
+// hwFails counts failures this run; after 3 the chip isn't tried again until a restart.
+var hwFails int
+
+type hwPlayer struct {
+	cmd    *exec.Cmd
+	wmu    sync.Mutex
+	in     io.WriteCloser
+	lines  chan string
+	exited chan struct{}
+	notes  lineRing
+	vw, vh int
+	dur    float64
+	stream bool
+	once   sync.Once
+
+	// Under drawMu.
+	shown           bool
+	pos             float64
+	playing         bool
+	posAt, lastMove time.Time
+	lastPos         float64
+	target          float64
+	seekAt          time.Time
+	keepPaused      bool
+	notPlaying      int
+	ui, sent        []byte   // the controls layer (native landscape, RGBA premultiplied): composed, and as the helper has it
+	ink             [][2]int // per native row, the columns holding ink
+	crop            image.Rectangle
+	cropSent        bool
+}
+
+// send writes one command line to the helper.
+func (h *hwPlayer) send(format string, a ...any) error {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	_, err := fmt.Fprintf(h.in, format+"\n", a...)
+	return err
+}
+
+// sendUI sends a rectangle of the controls layer.
+func (h *hwPlayer) sendUI(x, y, w, hh, W int, pix []byte) error {
+	h.wmu.Lock()
+	defer h.wmu.Unlock()
+	buf := make([]byte, 0, 32+w*hh*4)
+	buf = fmt.Appendf(buf, "ui %d %d %d %d\n", x, y, w, hh)
+	for r := y; r < y+hh; r++ {
+		buf = append(buf, pix[(r*W+x)*4:(r*W+x+w)*4]...)
+	}
+	_, err := h.in.Write(buf)
+	return err
+}
+
+// close stops the helper (the layers go with it).
+func (h *hwPlayer) close() {
+	h.once.Do(func() {
+		h.send("quit")
+		h.wmu.Lock()
+		h.in.Close()
+		h.wmu.Unlock()
+		select {
+		case <-h.exited:
+		case <-time.After(2 * time.Second):
+			if h.cmd.Process != nil {
+				h.cmd.Process.Kill()
+			}
+			<-h.exited
+		}
+	})
+}
+
+// startHW starts the helper on src (a file, or an address with its scheme in capitals).
+func startHW(src string) (*hwPlayer, error) {
+	cmd, err := hwCommand(src)
+	if err != nil {
+		return nil, err
+	}
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return nil, err
+	}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	h := &hwPlayer{cmd: cmd, in: in, lines: make(chan string, 64), exited: make(chan struct{}), stream: strings.Contains(src, "://")}
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			h.lines <- sc.Text()
+		}
+		close(h.lines)
+	}()
+	go func() {
+		cmd.Wait()
+		close(h.exited)
+	}()
+	return h, nil
+}
+
+// waitPrepared reads the helper's lines until the film is open.
+func (h *hwPlayer) waitPrepared(ctx context.Context, limit time.Duration) error {
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return fmt.Errorf("it took more than %s to open the film", limit)
+		case line, ok := <-h.lines:
+			if !ok {
+				return fmt.Errorf("the helper stopped (%s)", h.notes.last())
+			}
+			word, rest, _ := strings.Cut(line, " ")
+			switch word {
+			case "prepared":
+				f := strings.Fields(rest)
+				if len(f) >= 3 {
+					h.vw, _ = strconv.Atoi(f[0])
+					h.vh, _ = strconv.Atoi(f[1])
+					d, _ := strconv.Atoi(f[2])
+					h.dur = float64(d) / 1000
+				}
+				log.Printf("playbox: video chip opened the film: %s", rest)
+				return nil
+			case "error":
+				return errors.New(rest)
+			case "#":
+				h.notes.add(rest)
+				log.Printf("playbox: video chip: %s", rest)
+			}
+		}
+	}
+}
+
+// --- media server -------------------------------------------------------------------------
+
+// Films on the chip that use the media server. Counted at once (hwMediaDone under drawMu);
+// stopping the server (seconds) is done after, by hwMediaIdle, which looks at the count again
+// under hwMediaMu: a film opened meanwhile keeps it.
+var (
+	hwMediaMu    sync.Mutex
+	hwMediaUsers atomic.Int32
+)
+
+// hwMediaAcquire makes sure Android's media server runs while a film is on the chip.
+func hwMediaAcquire() error {
+	hwMediaUsers.Add(1)
+	hwMediaMu.Lock()
+	defer hwMediaMu.Unlock()
+	if len(mediaServerPids()) > 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	out, err := exec.CommandContext(ctx, androidSetprop, "ctl.start", "media").CombinedOutput()
+	cancel()
+	if err != nil {
+		hwMediaUsers.Add(-1)
+		return fmt.Errorf("starting Android's media server: %v %s", err, lastLines(string(out), 1))
+	}
+	for i := 0; i < 50 && len(mediaServerPids()) == 0; i++ {
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(mediaServerPids()) == 0 {
+		hwMediaUsers.Add(-1)
+		return errors.New("Android's media server didn't start")
+	}
+	time.Sleep(time.Second) // its services register
+	return nil
+}
+
+// hwMediaDone: a film on the chip closed (quick: callable under drawMu).
+func hwMediaDone() { hwMediaUsers.Add(-1) }
+
+// hwMediaIdle stops the media server if no film uses it: after the last film on the chip, and
+// before Margin's own sound starts (its idle stream stalls the sound chip).
+func hwMediaIdle() {
+	hwMediaMu.Lock()
+	defer hwMediaMu.Unlock()
+	if hwMediaUsers.Load() <= 0 && len(mediaServerPids()) > 0 {
+		stopMediaServer()
+	}
+}
+
+// --- what the chip plays ------------------------------------------------------------------
+
+var (
+	hwCodecsPath = "/system/etc/media_codecs.xml"
+	hwCodecsMu   sync.Mutex
+	hwCodecsRead bool
+	hwDecoders   map[string]bool // mime type → a decoder is there (true: a hardware one)
+)
+
+// hwDecoderFor reads media_codecs.xml once: the decoders Android has, by mime type.
+func hwDecoderFor(mime string) (have, hard bool) {
+	hwCodecsMu.Lock()
+	defer hwCodecsMu.Unlock()
+	if !hwCodecsRead {
+		hwCodecsRead = true
+		hwDecoders = map[string]bool{}
+		if b, err := os.ReadFile(hwCodecsPath); err == nil {
+			var doc struct {
+				Decoders []struct {
+					Name string `xml:"name,attr"`
+					Type string `xml:"type,attr"`
+				} `xml:"Decoders>MediaCodec"`
+			}
+			if xml.Unmarshal(b, &doc) == nil {
+				for _, d := range doc.Decoders {
+					hw := !strings.HasPrefix(d.Name, "OMX.google.")
+					hwDecoders[d.Type] = hwDecoders[d.Type] || hw
+				}
+			}
+		}
+		if len(hwDecoders) == 0 { // unreadable: Android 4.2 on this chip has these for sure
+			hwDecoders = map[string]bool{"video/avc": true, "audio/mp4a-latm": false, "audio/mpeg": false}
+		}
+		log.Printf("playbox: video chip decoders: %v", hwDecoders)
+	}
+	hard, have = hwDecoders[mime]
+	return have, hard
+}
+
+var hwVideoMimes = map[string]string{"h264": "video/avc", "mpeg4": "video/mp4v-es", "h263": "video/3gpp", "vp8": "video/x-vnd.on2.vp8"}
+
+// hwFormats: the containers stagefright (Android 4.2) reads, and the sounds it reads in each.
+var hwFormats = []struct {
+	name   string
+	sounds []string
+}{
+	{"mp4", []string{"aac", "mp3", "amr_nb", "amr_wb"}},
+	{"mov", []string{"aac", "mp3", "amr_nb", "amr_wb"}},
+	{"matroska", []string{"aac", "vorbis"}},
+	{"webm", []string{"vorbis"}},
+	{"mpegts", []string{"aac", "mp3"}},
+}
+
+var hwSoundMimes = map[string]string{"aac": "audio/mp4a-latm", "mp3": "audio/mpeg", "vorbis": "audio/vorbis", "amr_nb": "audio/3gpp", "amr_wb": "audio/amr-wb"}
+
+// hwCodecsOK says why the chip can't play p ("" = it can).
+func hwCodecsOK(p *videoProbe) string {
+	mime := hwVideoMimes[p.videoCodec]
+	if mime == "" {
+		return "picture in " + p.videoCodec
+	}
+	if _, hard := hwDecoderFor(mime); !hard {
+		return "no hardware decoder for " + p.videoCodec
+	}
+	if p.pixFmt != "" && p.pixFmt != "yuv420p" && p.pixFmt != "yuvj420p" {
+		return "picture format " + p.pixFmt
+	}
+	if p.w*p.h > 1920*1088 {
+		return fmt.Sprintf("picture %dx%d", p.w, p.h)
+	}
+	var sounds []string
+	for _, f := range hwFormats {
+		for _, n := range strings.Split(p.format, ",") {
+			if n == f.name { // "matroska,webm": the sounds of either
+				sounds = append(sounds, f.sounds...)
+			}
+		}
+	}
+	if sounds == nil {
+		return "container " + p.format
+	}
+	if p.audio >= 0 {
+		ok := false
+		for _, s := range sounds {
+			ok = ok || s == p.audioCodec
+		}
+		if !ok {
+			return "sound in " + p.audioCodec
+		}
+		if have, _ := hwDecoderFor(hwSoundMimes[p.audioCodec]); !have {
+			return "no decoder for the sound (" + p.audioCodec + ")"
+		}
+	}
+	return ""
+}
+
+// hwEligible says why the film can't go to the chip ("" = it can). Caller holds drawMu.
+func (c *console) hwEligible(v *videoPlayer, p *videoProbe, audioURL string) string {
+	switch {
+	case pbSettingsNow().NoHardware:
+		return "turned off in Playbox's settings"
+	case !hwAvailable():
+		return "not on the tablet"
+	case !hwGPU(c):
+		return "Draw With the GPU is off"
+	case hwFails >= 3:
+		return "it failed 3 times since Margin started"
+	case audioURL != "":
+		return "the sound is a stream of its own"
+	case v.speed != 1:
+		return "speed " + strconv.FormatFloat(v.speed, 'g', -1, 64)
+	}
+	return hwCodecsOK(p)
+}
+
+// hwSource is what the helper opens: a file, or the media server's address with its scheme in
+// capitals (mediaserver's permission check reads "http://" only in small letters).
+func hwSource(u string) string {
+	if pu, err := url.Parse(u); err == nil && pu.Path == "/f" && pu.Query().Get("p") != "" {
+		return pu.Query().Get("p")
+	}
+	if rest, ok := strings.CutPrefix(u, "http://"); ok {
+		return "HTTP://" + rest
+	}
+	return u
+}
+
+// hwTry plays the film on the chip if it can; true = handled (playing, or the player closed
+// meanwhile), false = carry on with the processor. Called without drawMu.
+func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool {
+	drawMu.Lock()
+	why := c.hwEligible(v, p, audioURL)
+	if why == "" && c.vid == v {
+		v.msg = "Opening on the video chip…"
+		c.videoRedraw()
+	}
+	drawMu.Unlock()
+	if why != "" {
+		log.Printf("playbox: on the processor: %s", why)
+		return false
+	}
+	failed := func(err error, h *hwPlayer) bool {
+		if h != nil {
+			h.close()
+		}
+		hwMediaDone()
+		hwMediaIdle()
+		if v.ctx.Err() != nil {
+			return true
+		}
+		hwFails++
+		log.Printf("playbox: the video chip couldn't open the film (%v): on the processor", err)
+		drawMu.Lock()
+		if c.vid == v {
+			v.msg = ""
+			c.toastVideo("Video chip: " + err.Error() + ". Playing on the processor.")
+		}
+		drawMu.Unlock()
+		return false
+	}
+	if err := hwMediaAcquire(); err != nil {
+		hwFails++
+		log.Printf("playbox: video chip: %v", err)
+		return false
+	}
+	src := hwSource(u)
+	h, err := startHW(src)
+	if err != nil {
+		return failed(err, nil)
+	}
+	limit := hwPrepareFile
+	if h.stream {
+		limit = hwPrepareStream
+	}
+	t0 := time.Now()
+	if err := h.waitPrepared(v.ctx, limit); err != nil {
+		return failed(err, h)
+	}
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	if c.vid != v || v.ctx.Err() != nil {
+		hwMediaDone()
+		go func() { h.close(); hwMediaIdle() }()
+		return true
+	}
+	log.Printf("playbox: on the video chip: %s %dx%d, %s, opened in %.1f s", p.videoCodec, h.vw, h.vh, p.format, time.Since(t0).Seconds())
+	v.url, v.audioURL, v.probe = u, audioURL, p
+	if p.duration <= 0 && h.dur > 0 {
+		p.duration = h.dur
+	}
+	if p.duration > 0 && v.pos > p.duration-10 {
+		v.pos = 0
+	}
+	v.hw, v.frame, v.fw, v.fh, v.msg, v.overlay, v.ovKey = h, hwFrame, 0, 0, "", nil, ""
+	// Margin's own screen goes black under the film (the letterbox bands are it).
+	s := c.s
+	clear(s.buf)
+	s.markRows(0, s.fbH-1)
+	if err := s.FlushFrame(); err != nil {
+		log.Printf("flush: %v", err)
+	}
+	c.hwPlace(v)
+	h.send("vol %d", min(pbSettingsNow().Volume, 100)*10)
+	c.hwStart(v.pos, false)
+	go c.hwEvents(v, h)
+	c.hwSync(v)
+	c.videoRedraw()
+	return true
+}
+
+// hwPlace puts the film's layer: as large as fits the panel, centred, the film's own shape.
+// Caller holds drawMu.
+func (c *console) hwPlace(v *videoPlayer) {
+	h, p := v.hw, v.probe
+	W, H := c.s.fbW, c.s.fbH
+	vw, vh := float64(h.vw), float64(h.vh)
+	if vw <= 0 || vh <= 0 {
+		vw, vh = float64(p.w), float64(p.h)
+	}
+	if p.sar > 0 {
+		vw *= p.sar
+	}
+	if vw <= 0 || vh <= 0 {
+		vw, vh = 16, 9
+	}
+	lw, lh := W, int(float64(W)*vh/vw)
+	if lh > H {
+		lw, lh = int(float64(H)*vw/vh), H
+	}
+	lw, lh = lw&^1, lh&^1
+	flip := 0
+	if pbSettingsNow().Flip {
+		flip = 1
+	}
+	h.send("rect %d %d %d %d %d", (W-lw)/2, (H-lh)/2, lw, lh, flip)
+}
+
+// hwStart goes to t seconds and plays (or stays paused there). Caller holds drawMu.
+func (c *console) hwStart(t float64, keepPaused bool) {
+	v := c.vid
+	h := v.hw
+	if math.Abs(t-h.pos) > 0.5 || v.state == "ended" || t < 0.5 && h.pos > 1 {
+		h.send("seek %d", int(t*1000))
+	}
+	if keepPaused {
+		h.send("pause")
+	} else {
+		h.send("start")
+	}
+	h.target, h.seekAt, h.keepPaused, h.notPlaying = t, time.Now(), keepPaused, 0
+	v.pos, v.state = t, "seeking"
+}
+
+// hwEvents follows the helper: where the film is, and whether it stopped.
+func (c *console) hwEvents(v *videoPlayer, h *hwPlayer) {
+	for line := range h.lines {
+		word, rest, _ := strings.Cut(line, " ")
+		switch word {
+		case "pos":
+			f := strings.Fields(rest)
+			if len(f) < 2 {
+				continue
+			}
+			ms, _ := strconv.Atoi(f[0])
+			drawMu.Lock()
+			if c.vid == v && v.hw == h {
+				c.hwPos(v, float64(ms)/1000, f[1] == "1")
+			}
+			drawMu.Unlock()
+		case "error":
+			drawMu.Lock()
+			if c.vid == v && v.hw == h {
+				c.hwFallback(v, rest)
+			}
+			drawMu.Unlock()
+		case "#":
+			h.notes.add(rest)
+			log.Printf("playbox: video chip: %s", rest)
+		}
+	}
+	drawMu.Lock()
+	if c.vid == v && v.hw == h {
+		c.hwFallback(v, "the helper stopped ("+h.notes.last()+")")
+	}
+	drawMu.Unlock()
+}
+
+// hwPos takes a position from the helper. Caller holds drawMu.
+func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
+	h := v.hw
+	now := time.Now()
+	h.pos, h.playing, h.posAt = pos, playing, now
+	if math.Abs(pos-h.lastPos) > 0.05 {
+		h.lastMove, h.lastPos = now, pos
+	}
+	moving := now.Sub(h.lastMove) < 600*time.Millisecond
+	switch v.state {
+	case "seeking", "starting":
+		near := math.Abs(pos-h.target) < 2
+		if h.keepPaused && near || !h.keepPaused && near && moving || now.Sub(h.seekAt) > 20*time.Second && (moving || h.keepPaused) {
+			v.state, v.pos = "playing", pos
+			if h.keepPaused {
+				v.state = "paused"
+			}
+			c.videoRedraw()
+		}
+	case "playing":
+		v.pos = pos
+		dur := v.probe.duration
+		if !playing {
+			h.notPlaying++
+			if h.notPlaying >= 3 {
+				if dur <= 0 || pos >= dur-3 {
+					c.videoEnded()
+					c.videoRedraw()
+				} else {
+					c.hwFallback(v, "the video chip stopped at "+clockText(pos))
+				}
+			}
+			return
+		}
+		h.notPlaying = 0
+		if now.Sub(h.lastMove) > 2500*time.Millisecond { // waiting for the film's data
+			h.target, h.seekAt, h.keepPaused = pos, now, false
+			v.state = "seeking"
+			c.videoRedraw()
+		}
+	case "paused":
+		v.pos = pos
+	}
+	if time.Since(v.lastSave) > 10*time.Second && v.state == "playing" {
+		c.videoSavePos()
+	}
+}
+
+// hwTick: called by the player's ticker. The position between the helper's reports, the
+// controls redrawn when what they show changed, and the layers hidden whenever the player
+// isn't what's on screen (the lock screen, the screen off). Caller holds drawMu.
+func (c *console) hwTick(v *videoPlayer) {
+	h := v.hw
+	c.hwSync(v)
+	if v.state == "playing" && h.playing && !h.posAt.IsZero() {
+		v.pos = h.pos + min(time.Since(h.posAt).Seconds(), 0.5)
+	}
+	if v.state != "seeking" && v.state != "starting" && c.videoOverlayKey() != v.ovKey {
+		c.videoRedraw()
+	}
+}
+
+// hwSync shows or hides the layers. Caller holds drawMu.
+func (c *console) hwSync(v *videoPlayer) {
+	h := v.hw
+	vis := c.mode == modeVideo && c.screenOn && !c.locked && c.pinMode == "" && c.alarm == ""
+	if vis == h.shown {
+		return
+	}
+	h.shown, h.cropSent = vis, false
+	if vis {
+		h.send("show")
+		c.hwCrop(h)
+	} else {
+		h.send("hide")
+	}
+}
+
+// hwFallback: the chip failed while the film was open: the processor carries on from there.
+// Caller holds drawMu.
+func (c *console) hwFallback(v *videoPlayer, why string) {
+	h := v.hw
+	v.hw, v.frame, v.overlay, v.ovKey = nil, nil, nil, ""
+	hwFails++
+	log.Printf("playbox: video chip: %s: on the processor from %s", why, clockText(v.pos))
+	c.toastVideo("Video chip stopped: playing on the processor")
+	pos, ended := v.pos, v.state == "ended"
+	v.state = "starting"
+	c.videoRedraw()
+	hwMediaDone()
+	go func() {
+		h.close()
+		hwMediaIdle()
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		if c.vid != v || v.hw != nil {
+			return
+		}
+		if ended {
+			pos = 0
+		}
+		c.videoStart(pos, false)
+	}()
+}
+
+// hwStop closes the chip's player (the film closed). Caller holds drawMu.
+func (c *console) hwStop(v *videoPlayer) {
+	if h := v.hw; h != nil {
+		v.hw = nil
+		hwMediaDone()
+		go func() {
+			h.close()
+			hwMediaIdle()
+		}()
+	}
+}
+
+// hwRows lays the overlay parts crossing landscape rows y0..y1-1 into the controls layer and
+// sends what changed. Caller holds drawMu.
+func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
+	h := v.hw
+	W, H := c.s.fbW, c.s.fbH
+	y0, y1 = max(y0, 0), min(y1, H)
+	if y0 >= y1 {
+		return
+	}
+	if h.ui == nil {
+		h.ui, h.sent = make([]byte, W*H*4), make([]byte, W*H*4)
+		h.ink = make([][2]int, H)
+		for i := range h.ink {
+			h.ink[i] = [2]int{W, 0}
+		}
+	}
+	flip := pbSettingsNow().Flip
+	ny0, ny1 := y0, y1
+	if flip {
+		ny0, ny1 = H-y1, H-y0
+	}
+	old := make([][2]int, ny1-ny0)
+	for ny := ny0; ny < ny1; ny++ {
+		ink := h.ink[ny]
+		old[ny-ny0] = ink
+		if ink[0] < ink[1] {
+			clear(h.ui[(ny*W+ink[0])*4 : (ny*W+ink[1])*4])
+		}
+		h.ink[ny] = [2]int{W, 0}
+	}
+	for _, p := range parts {
+		pix := p.img.Pix
+		for y, spans := range p.spans {
+			ly := p.y + y
+			if ly < y0 || ly >= y1 {
+				continue
+			}
+			ny := ly
+			if flip {
+				ny = H - 1 - ly
+			}
+			row := h.ui[ny*W*4 : (ny+1)*W*4]
+			ink := &h.ink[ny]
+			for _, sp := range spans {
+				for x := sp.x0; x < sp.x1; x++ {
+					lx := p.x + x
+					if lx < 0 || lx >= W {
+						continue
+					}
+					nx := lx
+					if flip {
+						nx = W - 1 - lx
+					}
+					o := y*p.img.Stride + 4*x
+					a := uint32(pix[o+3])
+					d := row[nx*4 : nx*4+4]
+					if a == 255 || d[3] == 0 {
+						copy(d, pix[o:o+4])
+					} else {
+						k := 255 - a
+						for i := 0; i < 4; i++ {
+							d[i] = byte(uint32(pix[o+i]) + uint32(d[i])*k/255)
+						}
+					}
+					ink[0], ink[1] = min(ink[0], nx), max(ink[1], nx+1)
+				}
+			}
+		}
+	}
+	// Runs of rows that changed, each with the columns ink was in before or now.
+	run, rx0, rx1 := -1, W, 0
+	flush := func(end int) {
+		if run >= 0 && rx0 < rx1 {
+			h.sendUI(rx0, run, rx1-rx0, end-run, W, h.ui)
+			for r := run; r < end; r++ {
+				copy(h.sent[(r*W+rx0)*4:(r*W+rx1)*4], h.ui[(r*W+rx0)*4:(r*W+rx1)*4])
+			}
+		}
+		run, rx0, rx1 = -1, W, 0
+	}
+	for ny := ny0; ny < ny1; ny++ {
+		o, n := old[ny-ny0], h.ink[ny]
+		x0, x1 := min(o[0], n[0]), max(o[1], n[1])
+		if x0 >= x1 || bytes.Equal(h.ui[(ny*W+x0)*4:(ny*W+x1)*4], h.sent[(ny*W+x0)*4:(ny*W+x1)*4]) {
+			flush(ny)
+			continue
+		}
+		if run < 0 {
+			run = ny
+		}
+		rx0, rx1 = min(rx0, x0), max(rx1, x1)
+	}
+	flush(ny1)
+	c.hwCrop(h)
+}
+
+// hwCrop shows the controls layer over the part that has ink (nothing: hidden).
+func (c *console) hwCrop(h *hwPlayer) {
+	if !h.shown {
+		return
+	}
+	r := image.Rectangle{}
+	for ny, ink := range h.ink {
+		if ink[0] < ink[1] {
+			r = r.Union(image.Rect(ink[0], ny, ink[1], ny+1))
+		}
+	}
+	if h.cropSent && r == h.crop {
+		return
+	}
+	h.crop, h.cropSent = r, true
+	h.send("uicrop %d %d %d %d", r.Min.X, r.Min.Y, r.Dx(), r.Dy())
+}
