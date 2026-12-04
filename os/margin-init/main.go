@@ -148,6 +148,7 @@ func main() {
 			go c.touchLoop()
 			c.startTimerTicks()
 			go c.statusLoop()
+			go c.statsLoop()
 			go c.keysLoop("mid_powerbtn")
 			go c.keysLoop("gpio-keys")
 			go c.idleLoop()

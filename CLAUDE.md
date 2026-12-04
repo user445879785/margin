@@ -1283,6 +1283,14 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       **Verified 2026-12-03** (orders 0003-0004): the tablet's Claude ran `update` detached, Margin
       restarted, the new bridge started by itself (bridge.log, `margin-bridge status` "on, running")
       and took the next order.
+- [x] **RAM + CPU readout in the status bar** (2026-12-04, barstats.go; user: "write how much RAM is
+      used in GB and CPU usage percentage only", updates every second). Text only, centred in the
+      bar between the date and the Wi-Fi: "RAM 0.8 GB   CPU 10%" (RAM = total minus free+cache, as
+      taskman.go's readMem; CPU = busy share of /proc/stat since the last second). statsLoop (1 s)
+      draws only its 460 px strip, only when the text changed, and not while a finger is on a page,
+      a scroll/strip slide or a press is running, the screen is off (baseline dropped) or a film
+      fills the screen; drawBar paints the kept text with the bar. No Settings switch (not asked).
+      Tests: barstats_test.go. **Not yet verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
