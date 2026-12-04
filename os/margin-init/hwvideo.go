@@ -64,16 +64,22 @@ var hwGPU = func(c *console) bool { return c.gpu != nil }
 var hwFails int
 
 type hwPlayer struct {
-	cmd    *exec.Cmd
-	wmu    sync.Mutex
-	in     io.WriteCloser
-	lines  chan string
-	exited chan struct{}
-	notes  lineRing
-	vw, vh int
-	dur    float64
-	stream bool
-	once   sync.Once
+	cmd     *exec.Cmd
+	in      io.WriteCloser
+	qmu     sync.Mutex // the queue for the helper (send, sendUI, writeLoop)
+	queue   []hwItem
+	qbytes  int
+	qclosed bool
+	poke    chan struct{}
+	wdone   chan struct{}
+	resync  atomic.Bool // controls dropped from the queue: send the whole layer again
+	lines   chan string
+	exited  chan struct{}
+	notes   lineRing
+	vw, vh  int
+	dur     float64
+	stream  bool
+	once    sync.Once
 
 	// Under drawMu.
 	shown           bool
@@ -91,34 +97,119 @@ type hwPlayer struct {
 	cropSent        bool
 }
 
-// send writes one command line to the helper.
+// Everything for the helper goes through a queue that one goroutine writes (writeLoop): the
+// screen's lock never waits on the pipe. (2026-12-04, user: after a drag through the film
+// nothing answered for 10 s: Android's player can block a command for as long as the torrent
+// takes to bring the data, and with it the helper's reading, the pipe, and every send made
+// under drawMu.) A newer volume or seek replaces one still waiting; if the controls pile up
+// (the helper stuck), they are dropped and sent again whole once it reads again.
+const hwQueueMax = 24 << 20
+
+// send queues one command line for the helper.
 func (h *hwPlayer) send(format string, a ...any) error {
-	h.wmu.Lock()
-	defer h.wmu.Unlock()
-	_, err := fmt.Fprintf(h.in, format+"\n", a...)
-	return err
+	line := fmt.Sprintf(format+"\n", a...)
+	h.qmu.Lock()
+	if h.qclosed {
+		h.qmu.Unlock()
+		return errors.New("the helper is closing")
+	}
+	if word, _, _ := strings.Cut(line, " "); word == "vol" || word == "seek" {
+		for i, q := range h.queue {
+			if !q.ui && strings.HasPrefix(string(q.b), word+" ") {
+				h.queue = append(h.queue[:i], h.queue[i+1:]...)
+				break
+			}
+		}
+	}
+	h.queue = append(h.queue, hwItem{b: []byte(line)})
+	h.qmu.Unlock()
+	h.wake()
+	return nil
 }
 
-// sendUI sends a rectangle of the controls layer.
+// sendUI queues a rectangle of the controls layer.
 func (h *hwPlayer) sendUI(x, y, w, hh, W int, pix []byte) error {
-	h.wmu.Lock()
-	defer h.wmu.Unlock()
 	buf := make([]byte, 0, 32+w*hh*4)
 	buf = fmt.Appendf(buf, "ui %d %d %d %d\n", x, y, w, hh)
 	for r := y; r < y+hh; r++ {
 		buf = append(buf, pix[(r*W+x)*4:(r*W+x+w)*4]...)
 	}
-	_, err := h.in.Write(buf)
-	return err
+	return h.queueUI(buf)
+}
+
+// queueUI queues a whole "ui" command: its line, then its pixels.
+func (h *hwPlayer) queueUI(buf []byte) error {
+	h.qmu.Lock()
+	if h.qclosed {
+		h.qmu.Unlock()
+		return errors.New("the helper is closing")
+	}
+	h.queue = append(h.queue, hwItem{b: buf, ui: true})
+	h.qbytes += len(buf)
+	if h.qbytes > hwQueueMax { // the helper isn't reading: keep the commands, resend the controls later
+		kept := h.queue[:0]
+		for _, q := range h.queue {
+			if !q.ui {
+				kept = append(kept, q)
+			}
+		}
+		h.queue, h.qbytes = kept, 0
+		h.resync.Store(true)
+	}
+	h.qmu.Unlock()
+	h.wake()
+	return nil
+}
+
+type hwItem struct {
+	b  []byte
+	ui bool
+}
+
+func (h *hwPlayer) wake() {
+	select {
+	case h.poke <- struct{}{}:
+	default:
+	}
+}
+
+// writeLoop writes the queue to the helper, in order, until close.
+func (h *hwPlayer) writeLoop() {
+	defer close(h.wdone)
+	for {
+		h.qmu.Lock()
+		q := h.queue
+		h.queue, h.qbytes = nil, 0
+		closing := h.qclosed
+		h.qmu.Unlock()
+		for _, it := range q {
+			if _, err := h.in.Write(it.b); err != nil {
+				return
+			}
+		}
+		if len(q) > 0 {
+			continue
+		}
+		if closing {
+			return
+		}
+		<-h.poke
+	}
 }
 
 // close stops the helper (the layers go with it).
 func (h *hwPlayer) close() {
 	h.once.Do(func() {
 		h.send("quit")
-		h.wmu.Lock()
+		h.qmu.Lock()
+		h.qclosed = true
+		h.qmu.Unlock()
+		h.wake()
+		select {
+		case <-h.wdone:
+		case <-time.After(2 * time.Second): // stuck in a write: closing the pipe ends it
+		}
 		h.in.Close()
-		h.wmu.Unlock()
 		select {
 		case <-h.exited:
 		case <-time.After(2 * time.Second):
@@ -148,7 +239,9 @@ func startHW(src string) (*hwPlayer, error) {
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
-	h := &hwPlayer{cmd: cmd, in: in, lines: make(chan string, 64), exited: make(chan struct{}), stream: strings.Contains(src, "://")}
+	h := &hwPlayer{cmd: cmd, in: in, lines: make(chan string, 64), exited: make(chan struct{}), stream: strings.Contains(src, "://"),
+		poke: make(chan struct{}, 1), wdone: make(chan struct{})}
+	go h.writeLoop()
 	go func() {
 		sc := bufio.NewScanner(out)
 		for sc.Scan() {
@@ -671,6 +764,11 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 			h.ink[i] = [2]int{W, 0}
 		}
 	}
+	all := h.resync.Swap(false) // controls were dropped from the queue: every row goes again
+	if all {
+		clear(h.sent)
+		h.cropSent = false
+	}
 	flip := pbSettingsNow().Flip
 	ny0, ny1 := y0, y1
 	if flip {
@@ -735,8 +833,16 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 		}
 		run, rx0, rx1 = -1, W, 0
 	}
-	for ny := ny0; ny < ny1; ny++ {
-		o, n := old[ny-ny0], h.ink[ny]
+	from, to := ny0, ny1
+	if all {
+		from, to = 0, H
+	}
+	for ny := from; ny < to; ny++ {
+		n := h.ink[ny]
+		o := n
+		if ny >= ny0 && ny < ny1 {
+			o = old[ny-ny0]
+		}
 		x0, x1 := min(o[0], n[0]), max(o[1], n[1])
 		if x0 >= x1 || bytes.Equal(h.ui[(ny*W+x0)*4:(ny*W+x1)*4], h.sent[(ny*W+x0)*4:(ny*W+x1)*4]) {
 			flush(ny)
@@ -747,7 +853,7 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 		}
 		rx0, rx1 = min(rx0, x0), max(rx1, x1)
 	}
-	flush(ny1)
+	flush(to)
 	c.hwCrop(h)
 }
 

@@ -1,0 +1,159 @@
+package main
+
+import (
+	"fmt"
+	"image"
+	"sort"
+	"strconv"
+	"strings"
+
+	"margin-init/ui"
+)
+
+// Changing the quality while a film plays, as Stremio does (2026-12-04, user: "add quality
+// changing meanwhile playing like the stremio does"): the top bar's "1080p ▾" pill opens a
+// list of the film's other sources, best picture first; picking one plays it from where the
+// film is. Sources the tablet can't play well (4K, HEVC, AV1) are listed last, marked.
+
+const qualityRows = 7
+
+// videoQualityLabel is the pill's label: the quality of the source playing, or "" when the film
+// has no other source to change to. Caller holds drawMu.
+func (c *console) videoQualityLabel() string {
+	v := c.vid
+	if v == nil || v.req.cur == nil || len(c.videoQualityChoices()) < 2 {
+		return ""
+	}
+	return v.req.cur.quality()
+}
+
+// videoQualityChoices: the sources to choose from (the one playing included), best first.
+func (c *console) videoQualityChoices() []*addonStream {
+	v := c.vid
+	if v == nil {
+		return nil
+	}
+	var out []*addonStream
+	seen := map[string]bool{}
+	for _, s := range v.req.streams {
+		if s == nil || seen[s.key()] || !s.isTorrent() && s.playableURL() == "" {
+			continue
+		}
+		if s != v.req.cur && s.isTorrent() && s.seeders() == 0 {
+			continue // nobody has it
+		}
+		seen[s.key()] = true
+		out = append(out, s)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.heavy() != b.heavy() {
+			return !a.heavy()
+		}
+		if a.qualityRank() != b.qualityRank() {
+			return a.qualityRank() > b.qualityRank()
+		}
+		return a.seeders() > b.seeders()
+	})
+	if len(out) > qualityRows {
+		// Keep the one playing in the list.
+		cut := out[:qualityRows]
+		for _, s := range out[qualityRows:] {
+			if s == v.req.cur {
+				cut[qualityRows-1] = s
+			}
+		}
+		out = cut
+	}
+	return out
+}
+
+// videoQualityParts draws the open list, centred over the film. Caller holds drawMu.
+func (c *console) videoQualityParts() []*ovPart {
+	v := c.vid
+	if v == nil || !v.qualityOpen {
+		return nil
+	}
+	list := c.videoQualityChoices()
+	v.qualityList = list
+	f := apple()
+	W, H := c.s.fbW, c.s.fbH
+	const rowH, pad, pw = 110, 30, 1100
+	ph := pad*2 + 80 + rowH*len(list)
+	x0, y0 := (W-pw)/2, (H-ph)/2
+	cur := ""
+	if v.req.cur != nil {
+		cur = v.req.cur.key()
+	}
+	var b strings.Builder
+	for _, s := range list {
+		fmt.Fprint(&b, s.key(), "|")
+	}
+	return []*ovPart{c.ovKeep("quality", cur+"/"+b.String(), func(add func(string, image.Rectangle)) *ovPart {
+		p := newOvPart(pw, ph, x0, y0)
+		ovRound(p.img, p.img.Rect, 40, ovGlass)
+		ovRound(p.img, p.img.Rect, 40, ovGlass) // twice: darker, so the rows read over a bright film
+		ovText(p.img, f.headline, pad+20, pad+55, "Quality", false)
+		for i, s := range list {
+			ry := pad + 80 + rowH*i
+			r := image.Rect(pad, ry, pw-pad, ry+rowH-10)
+			if s.key() == cur {
+				ovRound(p.img, r, 30, ovGlass)
+			}
+			label := s.summary()
+			if label == "" {
+				label = s.quality()
+			}
+			if s.heavy() {
+				label += " · slow here"
+			}
+			ovText(p.img, f.headline, r.Min.X+30, r.Min.Y+62, clip(f.headline, label, pw-500), false)
+			right := ""
+			if n := s.seeders(); n > 0 {
+				right = groupDigits(n) + " seeders"
+			} else if !s.isTorrent() {
+				right = "Direct"
+			}
+			if s.key() == cur {
+				right = "Playing"
+			}
+			if right != "" {
+				ovText(p.img, f.callout, r.Max.X-30-ui.TextWidth(f.callout, right), r.Min.Y+62, right, false)
+			}
+			add("v:q:"+strconv.Itoa(i), r.Add(image.Pt(x0, y0)))
+		}
+		return p.seal()
+	})}
+}
+
+// videoSwitchSource plays the film from another source, from where it is now. Caller holds
+// drawMu.
+func (c *console) videoSwitchSource(s *addonStream) {
+	v := c.vid
+	if v == nil || s == nil || s == v.req.cur {
+		return
+	}
+	req := v.req
+	req.start = v.pos
+	req.cur, req.src, req.job, req.direct = s, nil, nil, ""
+	req.alts = alternatives(req.streams, s)
+	req.speed = v.speed
+	req.subLang = v.subLang
+	if u := s.playableURL(); u != "" {
+		req.direct = u
+	} else {
+		req.src = s
+		if j := engine.jobFor(s.key()); j != nil {
+			req.job = j
+		}
+	}
+	if videoOpenHook != nil {
+		videoOpenHook(c, req)
+		return
+	}
+	c.openVideo(req)
+	c.toastVideo("Changing to " + s.quality() + "…")
+}
+
+// videoOpenHook, in tests, takes the request instead of opening it.
+var videoOpenHook func(*console, videoReq)

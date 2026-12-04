@@ -2235,6 +2235,7 @@ func (c *console) pbPlay(d *pbDetail, s *addonStream) {
 	}
 	d.warm = nil // the player has it now
 	req.alts = alternatives(d.streams, s)
+	req.streams, req.cur = d.streams, s
 	if u := s.playableURL(); u != "" {
 		req.direct = u
 	} else {

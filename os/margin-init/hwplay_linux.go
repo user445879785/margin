@@ -192,10 +192,7 @@ func hwplayScript(name, src string, secs int, full bool) bool {
 			}
 		}
 		x, y := (W-bw)/2, H-bh-80
-		h.wmu.Lock()
-		buf := fmt.Appendf(nil, "ui %d %d %d %d\n", x, y, bw, bh)
-		h.in.Write(append(buf, pix...))
-		h.wmu.Unlock()
+		h.queueUI(append(fmt.Appendf(nil, "ui %d %d %d %d\n", x, y, bw, bh), pix...))
 		h.send("uicrop %d %d %d %d", x, y, bw, bh)
 		wait(1500 * time.Millisecond)
 		show("controls band shown")

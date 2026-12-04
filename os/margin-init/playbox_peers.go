@@ -215,7 +215,7 @@ func (c *console) probeOrNextSource(v *videoPlayer, j **tjob, url *string) (*vid
 			return nil, context.Canceled
 		}
 		engine.stopPlay(job)
-		*j, v.req.job = nj, nj
+		*j, v.req.job, v.req.cur = nj, nj, next
 		seeds := "seeders unknown"
 		if n := next.seeders(); n >= 0 {
 			seeds = groupDigits(n) + " seeders"

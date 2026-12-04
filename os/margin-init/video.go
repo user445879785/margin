@@ -54,6 +54,8 @@ type videoReq struct {
 	direct, local    string
 	from             mode
 	alts             []*addonStream // next torrents to try if this one finds no peers
+	streams          []*addonStream // all the film's sources (the quality list)
+	cur              *addonStream   // the source playing
 	src              *addonStream   // a torrent to start (by videoPrepare, off the screen's lock)
 
 	// YouTube and podcasts (youtube.go, podcasts.go):
@@ -116,7 +118,10 @@ type videoPlayer struct {
 	controls              bool
 	ctlUntil              time.Time
 	ctlGen                int
-	buttons               []button // landscape coordinates
+	buttons               []button           // landscape coordinates
+	ovKept                map[string]*ovKept // overlay parts as last drawn (ovKeep)
+	qualityOpen           bool               // the quality list is open (video_quality.go)
+	qualityList           []*addonStream     // its rows, as drawn
 	subLangs              []string
 	subLang               string
 	cues                  []subCue
@@ -1813,7 +1818,18 @@ var videoSpeeds = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
 func (c *console) videoTap(id string) {
 	v := c.vid
 	v.ctlUntil = time.Now().Add(ctlShowFor)
+	if i, ok := strings.CutPrefix(id, "v:q:"); ok {
+		v.qualityOpen = false
+		if k, err := strconv.Atoi(i); err == nil && k >= 0 && k < len(v.qualityList) {
+			c.videoSwitchSource(v.qualityList[k])
+			return
+		}
+		c.videoRedraw()
+		return
+	}
 	switch id {
+	case "v:quality":
+		v.qualityOpen = !v.qualityOpen
 	case "v:close":
 		c.closeVideo()
 		return
@@ -1977,7 +1993,19 @@ func (c *console) videoTouch(p TouchPoint) {
 		case t.moved:
 			return
 		}
-		// A tap: a control, or the controls shown/hidden.
+		// A tap: a control, or the controls shown/hidden. With the quality list open, only its
+		// rows (and its pill) answer; anywhere else closes it.
+		if v.qualityOpen {
+			for _, b := range v.buttons {
+				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:q:") || b.id == "v:quality") {
+					c.videoTap(b.id)
+					return
+				}
+			}
+			v.qualityOpen = false
+			c.videoRedraw()
+			return
+		}
 		for _, b := range v.buttons {
 			if (image.Point{x, y}).In(b.r) {
 				c.videoTap(b.id)
@@ -2121,72 +2149,77 @@ func (c *console) videoOverlay() []*ovPart {
 	W, H := c.s.fbW, c.s.fbH
 	var parts []*ovPart
 	v.buttons = v.buttons[:0]
-	add := func(id string, r image.Rectangle) { v.buttons = append(v.buttons, button{id, r}) }
 	loading := v.frame == nil
 	if loading || v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed" {
-		// The top: close, the title; CC, speed, turn, on the right.
-		top := newOvPart(W, 170, 0, 0)
-		ovCircle(top.img, 100, 90, 50, ovGlass)
-		line(top.img, 82, 72, 118, 108, 6, ovWhite)
-		line(top.img, 118, 72, 82, 108, 6, ovWhite)
-		add("v:close", image.Rect(30, 20, 170, 160))
-		title := v.req.title
-		tw := min(ui.TextWidth(f.headline, visual(title))+60, W-1000)
-		ovRound(top.img, image.Rect(170, 50, 170+tw, 130), 40, ovGlass)
-		ovText(top.img, f.headline, 200, 102, clip(f.headline, title, tw-60), false)
-		rx := W - 40
-		pill := func(id, label string) {
-			w := ui.TextWidth(f.headline, label) + 60
-			r := image.Rect(rx-w, 50, rx, 130)
-			ovRound(top.img, r, 40, ovGlass)
-			ovTextCenter(top.img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, label)
-			add(id, r.Inset(-10))
-			rx -= w + 20
-		}
-		pill("v:flip", "⟲")
-		if !loading && len(v.req.chapters) > 1 {
-			pill("v:nextch", "Next Chapter")
-		}
-		if !loading {
-			if v.hw == nil { // on the chip the picture is always whole
-				pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
+		// The top: close, the title; CC, speed, turn, on the right. Kept while its labels stay.
+		topKey := fmt.Sprint(v.req.title, loading, len(v.req.chapters) > 1, v.hw == nil, v.light, v.speed, v.subLangs, v.subLang, c.videoQualityLabel())
+		parts = append(parts, c.ovKeep("top", topKey, func(add func(string, image.Rectangle)) *ovPart {
+			top := newOvPart(W, 170, 0, 0)
+			ovCircle(top.img, 100, 90, 50, ovGlass)
+			line(top.img, 82, 72, 118, 108, 6, ovWhite)
+			line(top.img, 118, 72, 82, 108, 6, ovWhite)
+			add("v:close", image.Rect(30, 20, 170, 160))
+			title := v.req.title
+			tw := min(ui.TextWidth(f.headline, visual(title))+60, W-1000)
+			ovRound(top.img, image.Rect(170, 50, 170+tw, 130), 40, ovGlass)
+			ovText(top.img, f.headline, 200, 102, clip(f.headline, title, tw-60), false)
+			rx := W - 40
+			pill := func(id, label string) {
+				w := ui.TextWidth(f.headline, label) + 60
+				r := image.Rect(rx-w, 50, rx, 130)
+				ovRound(top.img, r, 40, ovGlass)
+				ovTextCenter(top.img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, label)
+				add(id, r.Inset(-10))
+				rx -= w + 20
 			}
-			pill("v:speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×")
-			if len(v.subLangs) > 0 {
-				cc := "CC Off"
-				if v.subLang != "" {
-					cc = "CC " + langName(v.subLang)
+			pill("v:flip", "⟲")
+			if !loading && len(v.req.chapters) > 1 {
+				pill("v:nextch", "Next Chapter")
+			}
+			if !loading {
+				if v.hw == nil { // on the chip the picture is always whole
+					pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
 				}
-				pill("v:cc", cc)
+				pill("v:speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×")
+				if len(v.subLangs) > 0 {
+					cc := "CC Off"
+					if v.subLang != "" {
+						cc = "CC " + langName(v.subLang)
+					}
+					pill("v:cc", cc)
+				}
+				if q := c.videoQualityLabel(); q != "" {
+					pill("v:quality", q+" ▾")
+				}
 			}
-		}
-		parts = append(parts, top.seal())
+			return top.seal()
+		}))
 	}
 	if loading {
 		parts = append(parts, c.videoLoadingParts()...)
 	} else if v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed" {
 		// The middle: back 10, play or pause, forward 10.
-		mid := newOvPart(760, 240, W/2-380, H/2-120)
-		cy := 120
-		ovCircle(mid.img, 120, cy, 80, ovGlass)
-		ovTextCenter(mid.img, f.headline, 120, cy, "−10")
-		ovCircle(mid.img, 380, cy, 110, ovGlass)
-		switch v.state {
-		case "paused", "ended", "failed":
-			iconPlayTriangle(mid.img, 386, cy, 48, ovWhite)
-		default:
-			ui.RoundRect(mid.img, image.Rect(350, cy-45, 370, cy+45), 4, ovWhite)
-			ui.RoundRect(mid.img, image.Rect(390, cy-45, 410, cy+45), 4, ovWhite)
-		}
-		ovCircle(mid.img, 640, cy, 80, ovGlass)
-		ovTextCenter(mid.img, f.headline, 640, cy, "+10")
-		add("v:back", image.Rect(W/2-380, H/2-110, W/2-180, H/2+110))
-		add("v:play", image.Rect(W/2-120, H/2-120, W/2+120, H/2+120))
-		add("v:fwd", image.Rect(W/2+180, H/2-110, W/2+380, H/2+110))
-		parts = append(parts, mid.seal())
-		// The bottom: the time, the timeline, what's left.
-		bot := newOvPart(W, 200, 0, H-200)
-		ovRound(bot.img, image.Rect(40, 40, W-40, 180), 70, ovGlass)
+		parts = append(parts, c.ovKeep("mid", fmt.Sprint(v.state == "paused" || v.state == "ended" || v.state == "failed"), func(add func(string, image.Rectangle)) *ovPart {
+			mid := newOvPart(760, 240, W/2-380, H/2-120)
+			cy := 120
+			ovCircle(mid.img, 120, cy, 80, ovGlass)
+			ovTextCenter(mid.img, f.headline, 120, cy, "−10")
+			ovCircle(mid.img, 380, cy, 110, ovGlass)
+			switch v.state {
+			case "paused", "ended", "failed":
+				iconPlayTriangle(mid.img, 386, cy, 48, ovWhite)
+			default:
+				ui.RoundRect(mid.img, image.Rect(350, cy-45, 370, cy+45), 4, ovWhite)
+				ui.RoundRect(mid.img, image.Rect(390, cy-45, 410, cy+45), 4, ovWhite)
+			}
+			ovCircle(mid.img, 640, cy, 80, ovGlass)
+			ovTextCenter(mid.img, f.headline, 640, cy, "+10")
+			add("v:back", image.Rect(W/2-380, H/2-110, W/2-180, H/2+110))
+			add("v:play", image.Rect(W/2-120, H/2-120, W/2+120, H/2+120))
+			add("v:fwd", image.Rect(W/2+180, H/2-110, W/2+380, H/2+110))
+			return mid.seal()
+		}))
+		// The bottom: the time, the timeline, what's left. Kept while what it shows stays.
 		pos := v.pos
 		if v.scrub >= 0 {
 			pos = v.scrub
@@ -2195,42 +2228,56 @@ func (c *console) videoOverlay() []*ovPart {
 		if v.probe != nil {
 			dur = v.probe.duration
 		}
-		ovText(bot.img, f.headline, 90, 124, clockText(pos), false)
 		left := "Live"
 		if dur > 0 {
 			left = "−" + clockText(max(dur-pos, 0))
 		}
-		ovText(bot.img, f.headline, W-90-ui.TextWidth(f.headline, left), 124, left, false)
 		tr := c.videoTrack().Sub(image.Pt(0, H-200))
-		ovRound(bot.img, tr, 7, color.RGBA{255, 255, 255, 70})
-		if j := v.req.job; j != nil && dur > 0 { // how much of the torrent is here
+		have := -1 // how much of the torrent is here, in pixels of the line
+		if j := v.req.job; j != nil && dur > 0 {
 			if st := engine.shownStatus(j); st.Size > 0 {
-				w := int(float64(tr.Dx()) * float64(st.Done) / float64(st.Size))
-				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, tr.Min.X+max(w, 14), tr.Max.Y), 7, color.RGBA{255, 255, 255, 110})
+				have = int(float64(tr.Dx()) * float64(st.Done) / float64(st.Size))
 			}
 		}
-		if dur > 0 && len(v.req.chapters) > 1 { // chapters: a gap in the line where each starts
-			for _, ch := range v.req.chapters[1:] {
-				if ch.Start > 0 && ch.Start < dur {
-					x := tr.Min.X + int(float64(tr.Dx())*ch.Start/dur)
-					for yy := tr.Min.Y; yy < tr.Max.Y; yy++ {
-						for xx := x - 3; xx < x+3; xx++ {
-							bot.img.SetRGBA(xx, yy, color.RGBA{})
+		kx := tr.Min.X
+		if dur > 0 {
+			kx = tr.Min.X + int(float64(tr.Dx())*min(pos/dur, 1))
+		}
+		chName := ""
+		if k := chapterAt(v.req.chapters, pos); k >= 0 && dur > 0 && len(v.req.chapters) > 1 {
+			chName = v.req.chapters[k].Title
+		}
+		botKey := fmt.Sprint(clockText(pos), left, have, kx, chName, dur > 0)
+		parts = append(parts, c.ovKeep("bottom", botKey, func(add func(string, image.Rectangle)) *ovPart {
+			bot := newOvPart(W, 200, 0, H-200)
+			ovRound(bot.img, image.Rect(40, 40, W-40, 180), 70, ovGlass)
+			ovText(bot.img, f.headline, 90, 124, clockText(pos), false)
+			ovText(bot.img, f.headline, W-90-ui.TextWidth(f.headline, left), 124, left, false)
+			ovRound(bot.img, tr, 7, color.RGBA{255, 255, 255, 70})
+			if have >= 0 {
+				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, tr.Min.X+max(have, 14), tr.Max.Y), 7, color.RGBA{255, 255, 255, 110})
+			}
+			if dur > 0 && len(v.req.chapters) > 1 { // chapters: a gap in the line where each starts
+				for _, ch := range v.req.chapters[1:] {
+					if ch.Start > 0 && ch.Start < dur {
+						x := tr.Min.X + int(float64(tr.Dx())*ch.Start/dur)
+						for yy := tr.Min.Y; yy < tr.Max.Y; yy++ {
+							for xx := x - 3; xx < x+3; xx++ {
+								bot.img.SetRGBA(xx, yy, color.RGBA{})
+							}
 						}
 					}
 				}
+				if chName != "" {
+					ovText(bot.img, f.callout, 90+ui.TextWidth(f.headline, clockText(pos))+40, 124, clip(f.callout, chName, W/2), false)
+				}
 			}
-			if k := chapterAt(v.req.chapters, pos); k >= 0 {
-				name := v.req.chapters[k].Title
-				ovText(bot.img, f.callout, 90+ui.TextWidth(f.headline, clockText(pos))+40, 124, clip(f.callout, name, W/2), false)
+			if dur > 0 {
+				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, max(kx, tr.Min.X+14), tr.Max.Y), 7, ovWhite)
+				ovCircle(bot.img, kx, (tr.Min.Y+tr.Max.Y)/2, 20, ovWhite)
 			}
-		}
-		if dur > 0 {
-			kx := tr.Min.X + int(float64(tr.Dx())*min(pos/dur, 1))
-			ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, max(kx, tr.Min.X+14), tr.Max.Y), 7, ovWhite)
-			ovCircle(bot.img, kx, (tr.Min.Y+tr.Max.Y)/2, 20, ovWhite)
-		}
-		parts = append(parts, bot.seal())
+			return bot.seal()
+		}))
 		// What isn't right: no sound, a subtitle that didn't load, a failure.
 		note := v.noSound
 		if v.subMsg != "" {
@@ -2266,16 +2313,48 @@ func (c *console) videoOverlay() []*ovPart {
 		parts = append(parts, &sp)
 	}
 	if v.hud != "" && time.Now().Before(v.hudUntil) {
-		hw := ui.TextWidth(f.title, visual(v.hud)) + 100
-		hp := newOvPart(hw, 110, (W-hw)/2, H/2+150)
-		if loading || !v.controls {
-			hp.y = H/2 - 55
-		}
-		ovRound(hp.img, hp.img.Rect, 40, ovGlass)
-		ovTextCenter(hp.img, f.title, hw/2, 55, v.hud)
-		parts = append(parts, hp.seal())
+		low := loading || !v.controls
+		parts = append(parts, c.ovKeep("hud", fmt.Sprint(v.hud, low), func(func(string, image.Rectangle)) *ovPart {
+			hw := ui.TextWidth(f.title, visual(v.hud)) + 100
+			hp := newOvPart(hw, 110, (W-hw)/2, H/2+150)
+			if low {
+				hp.y = H/2 - 55
+			}
+			ovRound(hp.img, hp.img.Rect, 40, ovGlass)
+			ovTextCenter(hp.img, f.title, hw/2, 55, v.hud)
+			return hp.seal()
+		}))
+	}
+	if q := c.videoQualityParts(); q != nil {
+		parts = append(parts, q...)
 	}
 	return parts
+}
+
+// ovKeep returns the overlay part called name as drawn last time if key is the same, else draws
+// it again (draw gets an add for the buttons on it, kept with the part). The controls are
+// rebuilt on every change (a volume step, a second of the clock): redrawing only the bar that
+// changed keeps a finger's slide followed. Caller holds drawMu.
+func (c *console) ovKeep(name, key string, draw func(add func(string, image.Rectangle)) *ovPart) *ovPart {
+	v := c.vid
+	if v.ovKept == nil {
+		v.ovKept = map[string]*ovKept{}
+	}
+	if k := v.ovKept[name]; k != nil && k.key == key {
+		v.buttons = append(v.buttons, k.btns...)
+		return k.part
+	}
+	k := &ovKept{key: key}
+	k.part = draw(func(id string, r image.Rectangle) { k.btns = append(k.btns, button{id, r}) })
+	v.ovKept[name] = k
+	v.buttons = append(v.buttons, k.btns...)
+	return k.part
+}
+
+type ovKept struct {
+	key  string
+	part *ovPart
+	btns []button
 }
 
 // subtitlePart draws a cue's lines, centred, with a dark edge.
@@ -2340,10 +2419,10 @@ func (c *console) videoOverlayKey() string {
 	if v.hud != "" && time.Now().Before(v.hudUntil) {
 		hud = v.hud
 	}
-	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d",
+	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
 		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, v.pos),
-		pbSettingsNow().Flip, c.s.fbW, c.s.fbH)
+		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel())
 }
 
 // videoRecompose puts landscape rows y0..y1-1 together again (the frame, black around it, and

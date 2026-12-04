@@ -426,11 +426,64 @@ static int glUI(ANativeWindow *win, int W, int H) {
 	gq.texSub = glTexSubImage2D, gq.draw = glDrawArrays, gq.error = glGetError;
 	return 0;
 }
-/* Rows y..y+h of the mirror (whole width) to the texture, then the whole layer redrawn. */
-static void glUIDraw(const unsigned char *mirror, int W, int y, int h) {
+/* Rows y..y+h of the mirror (whole width) to the texture. */
+static void glUIUpload(const unsigned char *mirror, int W, int y, int h) {
 	gq.texSub(0x0DE1, 0, 0, y, W, h, 0x1908, 0x1401, mirror + y * W * 4);
+}
+/* The whole layer drawn from the texture and shown: once per batch of "ui" commands (a swap
+ * waits for the panel, ~16 ms: one per rectangle made the controls lag behind a finger). */
+static void glUIShow() {
 	gq.draw(5 /* TRIANGLE_STRIP */, 0, 4);
 	gq.swap(gq.dpy, gq.surf);
+}
+
+/* The player's commands run on a thread of their own (playerLoop): Android's player can keep a
+ * call (pause, seekTo) waiting for as long as the film's data takes to come, and the controls,
+ * read and drawn by the main thread, must not wait with it (2026-12-04: after a drag through a
+ * torrent film nothing answered for 10 s). The main thread only says what it wants; a newer
+ * wish replaces one not yet done. */
+static struct {
+	void *mp;
+	int (*start)(void *), (*pause)(void *), (*stop)(void *), (*isPlaying)(void *);
+	int (*seekTo)(void *, int), (*getPos)(void *, int *);
+	int (*setVolume)(void *, float, float);
+	volatile int wantSeek, wantPlay, wantVol; /* -1: nothing asked */
+	volatile int quit, stopped;
+} pl = {0, 0, 0, 0, 0, 0, 0, 0, -1, -1, -1, 0, 0};
+
+static void *playerLoop(void *) {
+	int started = 0, err;
+	long nextPos = 0;
+	for (;;) {
+		if (pl.quit) {
+			pl.stop(pl.mp);
+			pl.stopped = 1;
+			return 0;
+		}
+		int s = __sync_lock_test_and_set(&pl.wantSeek, -1);
+		if (s >= 0) {
+			if ((err = pl.seekTo(pl.mp, s))) say("# seek: %d\n", err);
+			nextPos = 0;
+		}
+		int p = __sync_lock_test_and_set(&pl.wantPlay, -1);
+		if (p == 1) {
+			if ((err = pl.start(pl.mp))) say("# start: %d\n", err);
+			started = 1, nextPos = 0;
+		} else if (p == 0) {
+			if ((err = pl.pause(pl.mp))) say("# pause: %d\n", err);
+			nextPos = 0;
+		}
+		int v = __sync_lock_test_and_set(&pl.wantVol, -1);
+		if (v >= 0) pl.setVolume(pl.mp, v / 1000.0f, v / 1000.0f);
+		long now = ms();
+		if (started && now >= nextPos) {
+			int pos = 0;
+			pl.getPos(pl.mp, &pos);
+			say("pos %d %d\n", pos, pl.isPlaying(pl.mp) ? 1 : 0);
+			nextPos = now + 250;
+		}
+		usleep(15000);
+	}
 }
 
 int main(int argc, char **argv) {
@@ -574,38 +627,32 @@ int main(int argc, char **argv) {
 	getDur(mp, &dur);
 	say("prepared %d %d %d %ld\n", vw, vh, dur, ms() - t0);
 
-	int started = 0;
-	long nextPos = 0;
+	pl.mp = mp, pl.start = start, pl.pause = pause, pl.stop = stop, pl.isPlaying = isPlaying;
+	pl.seekTo = seekTo, pl.getPos = getPos, pl.setVolume = setVolume;
+	unsigned long plth;
+	pthread_create(&plth, 0, playerLoop, 0);
+
 	char line[128];
+	int uiShow = 0; /* the GPU's texture changed: show it once nothing more is waiting */
 	for (;;) {
-		long now = ms();
-		if (started && now >= nextPos) {
-			int pos = 0;
-			getPos(mp, &pos);
-			say("pos %d %d\n", pos, isPlaying(mp) ? 1 : 0);
-			nextPos = now + 250;
-		}
 		struct pollfd pf = {0, 1 /* POLLIN */, 0};
-		int wait = started ? (int)(nextPos - now) : 1000;
-		if (wait < 0) wait = 0;
-		if (poll(&pf, 1, wait) <= 0) continue;
+		if (poll(&pf, 1, uiShow ? 0 : 1000) <= 0) {
+			if (uiShow) glUIShow(), uiShow = 0;
+			continue;
+		}
 		if (!readLine(line, sizeof line)) break; /* Margin is gone */
 		int a[5] = {0, 0, 0, 0, 0};
 		int n = args(line, a, 5);
 		if (is(line, "quit")) {
 			break;
 		} else if (is(line, "start")) {
-			if ((err = start(mp))) say("# start: %d\n", err);
-			started = 1, nextPos = 0;
+			pl.wantPlay = 1;
 		} else if (is(line, "pause")) {
-			if ((err = pause(mp))) say("# pause: %d\n", err);
-			nextPos = 0;
+			pl.wantPlay = 0;
 		} else if (is(line, "seek") && n >= 1) {
-			if ((err = seekTo(mp, a[0]))) say("# seek: %d\n", err);
-			nextPos = 0;
+			pl.wantSeek = a[0] < 0 ? 0 : a[0];
 		} else if (is(line, "vol") && n >= 1) {
-			float v = a[0] / 1000.0f;
-			setVolume(mp, v, v);
+			pl.wantVol = a[0] < 0 ? 0 : a[0];
 		} else if (is(line, "show") || is(line, "hide")) {
 			int on = is(line, "show");
 			openTx();
@@ -634,7 +681,8 @@ int main(int argc, char **argv) {
 				if (!readFull(mirror + ((y + r) * W + x) * 4, w * 4)) exit(0);
 			if (!uiWin) continue;
 			if (uiGL == 1) {
-				glUIDraw(mirror, W, y, h);
+				glUIUpload(mirror, W, y, h);
+				uiShow = 1;
 				if (!uiLocked++) say("# controls drawn on the GPU\n");
 				continue;
 			}
@@ -665,7 +713,8 @@ int main(int argc, char **argv) {
 				uiGL = glUI(uiWin, W, H) == 0 ? 1 : -1;
 				say("# controls lock: %d; disconnect %d; on the GPU: %s\n", err, dc, uiGL == 1 ? "yes" : "no");
 				if (uiGL == 1) {
-					glUIDraw(mirror, W, 0, H); /* everything so far */
+					glUIUpload(mirror, W, 0, H); /* everything so far */
+					uiShow = 1;
 					uiLocked++;
 				}
 				continue;
@@ -691,6 +740,9 @@ int main(int argc, char **argv) {
 			closeTx(false);
 		}
 	}
-	stop(mp);
+	/* Stopped by the player's thread; if Android's player keeps it waiting, leave anyway: the
+	 * media server lets go of a player whose process is gone. */
+	pl.quit = 1;
+	for (int i = 0; i < 100 && !pl.stopped; i++) usleep(15000);
 	exit(0);
 }
