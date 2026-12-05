@@ -112,3 +112,58 @@ func TestBluetoothAutoConnectKnown(t *testing.T) {
 		t.Fatalf("rows: %+v known %d", rows, nKnown)
 	}
 }
+
+// Known earbuds are called directly as soon as the chip is on (earbuds out of pairing mode never
+// show up in a scan), the player's Sound switch moves the sound, and a disconnect puts it back
+// on the speaker.
+func TestBluetoothCallsKnownAtOnce(t *testing.T) {
+	c := testConsole(t)
+	btFile = t.TempDir() + "/bt.json"
+	pr, pw := io.Pipe()
+	got := make(chan string, 32)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := pr.Read(buf)
+			if err != nil {
+				return
+			}
+			for _, l := range strings.Split(strings.TrimSpace(string(buf[:n])), "\n") {
+				got <- l
+			}
+		}
+	}()
+	p := &btProc{in: pw, lines: make(chan string)}
+	bt.Lock()
+	bt.p, bt.on, bt.devs, bt.pending, bt.conn, bt.held = p, true, nil, "", "", true
+	bt.known = []btDev{{"11:22:33:44:55:66", "Buds"}}
+	bt.noauto = nil
+	bt.Unlock()
+	defer func() {
+		bt.Lock()
+		bt.p, bt.on, bt.held, bt.known, bt.pending, bt.conn, bt.speaker = nil, false, false, nil, "", "", false
+		bt.Unlock()
+	}()
+	c.btEvent(p, "state 1")
+	want := []string{"scan", "stop", "connect 11:22:33:44:55:66"}
+	for _, w := range want {
+		if l := <-got; l != w {
+			t.Fatalf("after the chip came on: %q, want %q", l, w)
+		}
+	}
+	bt.Lock()
+	bt.conn, bt.pending = "11:22:33:44:55:66", ""
+	bt.Unlock()
+	btSetSpeaker(true)
+	if l := <-got; l != "unroute 11:22:33:44:55:66" || !btSpeaker() {
+		t.Fatalf("speaker: %q", l)
+	}
+	btSetSpeaker(false)
+	if l := <-got; l != "route 11:22:33:44:55:66" {
+		t.Fatalf("earbuds: %q", l)
+	}
+	c.btEvent(p, "a2dp 11:22:33:44:55:66 0")
+	if l := <-got; l != "unroute 11:22:33:44:55:66" {
+		t.Fatalf("disconnect: %q", l)
+	}
+}
