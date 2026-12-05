@@ -49,6 +49,9 @@ type typeBarCache struct {
 
 // typeBarKey says what the bar looks like apart from its text ("" = drawn whole each time).
 func (c *console) typeBarKey(text string) string {
+	if r, ok := c.inlineRect(); ok {
+		return fmt.Sprint("inline", r, apBG, apCard2, apLabel)
+	}
 	if c.composing() {
 		cm := c.somaUI.cmp
 		return fmt.Sprint("cmp", cm, strings.TrimSpace(text) != "", text == "", c.somaUI.field, somaToday(),
@@ -67,6 +70,14 @@ func (c *console) drawTypeBar() {
 		return
 	}
 	key := c.typeBarKey(text)
+	if r, ok := c.inlineRect(); ok { // typed into the search field itself, where it is
+		img := image.NewRGBA(r)
+		c.inlineBare(img)
+		c.tbar = typeBarCache{key, cloneAt(img), r}
+		c.typeBarText(img, text)
+		c.s.blitRGBA(img, r.Min.X, r.Min.Y)
+		return
+	}
 	if c.composing() { // a new to-do: the composer, with its day and time
 		y0 := c.skb.y0 - composerH
 		img := image.NewRGBA(image.Rect(0, y0, c.s.W, c.skb.y0))
@@ -98,6 +109,10 @@ func (c *console) drawTypeBar() {
 
 // typeBarText draws the text being typed into the bar's picture img.
 func (c *console) typeBarText(img *image.RGBA, text string) {
+	if _, ok := c.inlineRect(); ok {
+		c.inlineText(img, text)
+		return
+	}
 	if c.composing() {
 		c.composerTitle(img, c.composerCard(c.skb.y0-composerH))
 		return

@@ -1508,6 +1508,26 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       Subtitles: Inter SemiBold 46 px, white with a soft shadow (no heavy black outline), 3 lines
       at most, just above the time pill when controls show. Tests: relay_retry_test.go,
       TestVideoSubtitleShot. **Not verified on the tablet.**
+- [x] **YouTube cards, typing, refresh, shadows, status bar in the player (2026-12-05, bridge 0024-0025).**
+      Search: yt-dlp's flat search took 12 s and has no dates; YouTube's own web search
+      (POST /youtubei/v1/search, client WEB, straight over Wi-Fi) answers in ~5 s with length, views
+      and "7 days ago" (videoRenderer; Shorts come as shortsLockupViewModel or <= 60 s and are left
+      out). youtube_inner.go: ytSearch asks it first, yt-dlp after (ytSearchYtdlp); "N units ago"
+      becomes an approximate YYYYMMDD. Cards show channel · views · when. Typing: Playbox search
+      fields (Films, YouTube, Podcasts) are typed into in place (typebar_inline.go: inlineRect,
+      only the field's strip drawn per key from a kept empty field), no bar above the keyboard
+      (it flickered: pbRedraw flushed the page, then the bar again). YouTube: a ↻ button by the
+      title asks every row again (yt.refresh; the old videos stay until the new come). Loading:
+      grey card/row placeholders instead of "Loading…"/"Searching…" (skeleton.go) on YouTube rows
+      and search, Podcasts search, Films catalogs and search; the tabs' pages were already kept as
+      pictures (views.go). Player: when the controls show, a status bar across the top (time,
+      date, Bluetooth, Wi-Fi, battery %, battery; video_status.go, read every 5 s). Microphone
+      (bridge 0024): card 4 has capture devices (pcm0c, DMIC A/B on the cs42l73) but Alpine's
+      arecord recorded only zeros even after the tablet's Claude turned on 'MIC Preamp Switch',
+      'Input Left/Right Capture' = DMIC A/B (those controls stay changed until a restart); Android's
+      alsa_arecord died with "Illegal instruction" when chrooted. Voice search is NOT built: it
+      needs capture through Android's AudioRecord (a helper like marginplay) plus a speech
+      recognizer (none on the tablet). **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

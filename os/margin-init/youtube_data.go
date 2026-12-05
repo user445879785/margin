@@ -373,8 +373,13 @@ func parseFlat(b []byte) ([]ytVideo, error) {
 	return out, nil
 }
 
-// ytSearch asks YouTube for videos matching q.
+// ytSearch asks YouTube for videos matching q (its own search first, youtube_inner.go).
 func ytSearch(ctx context.Context, q string, n int) ([]ytVideo, error) {
+	return ytSearchFast(ctx, q, n)
+}
+
+// ytSearchYtdlp is yt-dlp's flat search (no dates).
+func ytSearchYtdlp(ctx context.Context, q string, n int) ([]ytVideo, error) {
 	out, err := runYtdlp(ctx, "-J", "--flat-playlist", fmt.Sprintf("ytsearch%d:%s", n, q))
 	if err != nil {
 		return nil, err

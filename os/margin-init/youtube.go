@@ -37,6 +37,7 @@ type ytUI struct {
 	editing   bool              // the topics can be removed
 	from      string            // the view a video's page was opened from
 	pf        []string          // videos on the page to ask for ahead (youtube_prefetch.go)
+	refresh   map[string]bool   // rows asked again by the refresh button, however new
 }
 
 type ytPageState struct {
@@ -100,6 +101,7 @@ func ytWorker() {
 		cancel()
 		drawMu.Lock()
 		delete(c.yt.loading, key)
+		delete(c.yt.refresh, key)
 		if err != nil {
 			c.yt.errs[key] = shortErr(err)
 			log.Printf("youtube: %s: %v", key, err)
@@ -129,10 +131,10 @@ func (c *console) ytNeed(key string) {
 	if c.yt.loading[key] {
 		return
 	}
-	if _, stale := ytListNow(key); !stale {
+	if _, stale := ytListNow(key); !stale && !c.yt.refresh[key] {
 		return
 	}
-	if e := c.yt.errs[key]; e != "" && !ytRetryDue(key) {
+	if e := c.yt.errs[key]; e != "" && !ytRetryDue(key) && !c.yt.refresh[key] {
 		return
 	}
 	select {
@@ -232,6 +234,10 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 	f := apple()
 	apText(p.img, f.title, pageGutter, y+56, apLabel, title)
 	y += 84
+	if len(vs) == 0 && note == "Loading…" { // the cards' shadows until the videos come
+		skelCards(p.img, pageGutter, y, ytCardW, ytCardH, 26, 3, 2)
+		return y + ytCardH + 136
+	}
 	if len(vs) == 0 {
 		apText(p.img, f.callout, pageGutter, y+40, apSecondary, note)
 		return y + 90
@@ -264,10 +270,13 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 				}
 				apText(img, f.captionBold, x, r.Max.Y+38+i*34, apLabel, clip(f.captionBold, l, ytCardW))
 			}
-			sub := v.Channel
-			if a := ytAgo(v.Uploaded); a != "" {
-				sub += " · " + a
+			var parts []string // the channel, views and when, as YouTube's cards
+			for _, s := range []string{v.Channel, ytViews(v.Views), ytAgo(v.Uploaded)} {
+				if s != "" {
+					parts = append(parts, s)
+				}
 			}
+			sub := strings.Join(parts, " · ")
 			apText(img, f.caption, x, r.Max.Y+38+min(len(lines), 2)*34, apSecondary, clip(f.caption, sub, ytCardW))
 			btns = append(btns, button{ids[k], image.Rect(x, y, x+ytCardW, r.Max.Y+120)})
 		}
@@ -378,6 +387,12 @@ func (c *console) ytPage() *page {
 	c.booksTabs(p, "pbt:youtube")
 	y := marginTabsH + 20
 	apText(img, f.largeTitle, mx, y+80, apLabel, "YouTube")
+	if c.yt.sel == nil { // refresh: a round button at the title's right
+		rr := image.Rect(w-mx-84, y+12, w-mx, y+96)
+		ui.RoundRect(img, rr, 42, apCard2)
+		iconRefresh(img, (rr.Min.X+rr.Max.X)/2, (rr.Min.Y+rr.Max.Y)/2, 20, apBlue)
+		p.buttons = append(p.buttons, button{"pb:yt:refresh", rr.Inset(-10)})
+	}
 	y += 110
 	c.pbField(p, "ytsearch", "Search YouTube", c.yt.query, image.Rect(mx, y, w-mx, y+90), true)
 	if c.yt.query != "" && !(c.pb.typing && c.pb.field == "ytsearch") {
@@ -404,7 +419,7 @@ func (c *console) ytPage() *page {
 	if c.yt.query != "" {
 		switch {
 		case c.yt.searching && len(c.yt.results) == 0:
-			apText(img, f.body, mx, y+50, apSecondary, "Searching…")
+			y = skelListRows(img, mx, y, w-mx, 400, 225, 255, 5)
 		case c.yt.searchErr != "":
 			apText(img, f.title, mx, y+60, apLabel, "Couldn't Search")
 			drawParagraphs(img, f.callout, c.yt.searchErr, mx, y+100, w-2*mx, 44, y+300, apSecondary)
@@ -897,6 +912,32 @@ func (c *console) ytTap(id string) bool {
 			c.setScroll(modePlaybox, back)
 			c.showPage()
 		})
+	case id == "pb:yt:refresh":
+		// Every row on Home (and the search shown) asked again; the videos on show stay until
+		// the new ones come (2026-12-05, the user asked for a refresh button).
+		if yt.query != "" {
+			c.ytSearchNow(yt.query)
+			c.showPage()
+			return true
+		}
+		if yt.refresh == nil {
+			yt.refresh = map[string]bool{}
+		}
+		keys := []string{"foryou"}
+		ytData.do(func() {
+			for _, ch := range ytData.Channels {
+				keys = append(keys, "ch:"+ch.ID)
+			}
+			for _, t := range ytData.Topics {
+				keys = append(keys, "topic:"+t)
+			}
+		})
+		for _, k := range keys {
+			yt.refresh[k] = true
+			delete(yt.errs, k)
+		}
+		c.toastMsg("Refreshing YouTube…")
+		c.showPage()
 	case id == "pb:yt:clear":
 		yt.query, yt.results, yt.searchErr = "", nil, ""
 		c.setScroll(modePlaybox, 0)

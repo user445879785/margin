@@ -2372,6 +2372,12 @@ func (c *console) videoOverlay() []*ovPart {
 			return top.seal()
 		}))
 	}
+	if !loading && (v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed") {
+		st := videoStatusNow()
+		parts = append(parts, c.ovKeep("status", st.key(), func(func(string, image.Rectangle)) *ovPart {
+			return c.videoStatusPart(st)
+		}))
+	}
 	if loading {
 		parts = append(parts, c.videoLoadingParts()...)
 	} else if (v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed") && !v.more.open {
@@ -2636,6 +2642,15 @@ func (c *console) videoCompose() {
 
 // videoOverlayKey sums up everything the overlay shows; "" = always draw it again (the
 // spinner turning over a picture). Caller holds drawMu.
+// videoStatusKey: the status bar's values while the controls show.
+func (c *console) videoStatusKey() string {
+	v := c.vid
+	if v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed" {
+		return videoStatusNow().key()
+	}
+	return ""
+}
+
 func (c *console) videoOverlayKey() string {
 	v := c.vid
 	if v.frame == nil || v.state == "seeking" || v.state == "starting" {
@@ -2652,7 +2667,7 @@ func (c *console) videoOverlayKey() string {
 	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
 		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, v.pos),
-		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey() + c.videoMoreKey()
+		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey() + c.videoMoreKey() + c.videoStatusKey()
 }
 
 // videoRecompose puts landscape rows y0..y1-1 together again (the frame, black around it, and

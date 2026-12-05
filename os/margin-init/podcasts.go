@@ -130,7 +130,7 @@ func (c *console) pcPage() *page {
 	if c.pc.query != "" {
 		switch {
 		case c.pc.searching && len(c.pc.results) == 0:
-			apText(img, f.body, mx, y+50, apSecondary, "Searching…")
+			y = skelListRows(img, mx, y, w-mx, 170, 170, 200, 6)
 		case c.pc.searchErr != "":
 			apText(img, f.title, mx, y+60, apLabel, "Couldn't Search")
 			drawParagraphs(img, f.callout, c.pc.searchErr, mx, y+100, w-2*mx, 44, y+300, apSecondary)

@@ -591,3 +591,15 @@ const (
 	radiusCard = 22
 	radiusPill = 42
 )
+
+// iconRefresh: an open circle with an arrowhead (↻), radius r.
+func iconRefresh(img *image.RGBA, cx, cy, r int, c color.RGBA) {
+	for a := -60.0; a <= 230; a += 2 {
+		th := a * math.Pi / 180
+		ui.Circle(img, cx+int(float64(r)*math.Cos(th)), cy+int(float64(r)*math.Sin(th)), 3, c)
+	}
+	th := -60 * math.Pi / 180 // the arrowhead at the arc's end, pointing along it
+	ex, ey := cx+int(float64(r)*math.Cos(th)), cy+int(float64(r)*math.Sin(th))
+	line(img, ex, ey, ex-14, ey-2, 5, c)
+	line(img, ex, ey, ex+2, ey+14, 5, c)
+}
