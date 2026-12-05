@@ -1364,6 +1364,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       a scroll/strip slide or a press is running, the screen is off (baseline dropped) or a film
       fills the screen; drawBar paints the kept text with the bar. No Settings switch (not asked).
       Tests: barstats_test.go. **Not yet verified on the tablet.**
+- [x] **Word: promise tracker** (2026-12-05, apps/word/word.py, test_word.py; user: "track whether I
+      keep my promises to myself", tablet only). One stdlib Python file installed by the Clipboard's
+      "Word: install or update..." (apk add python3 curl, fetch from main, install -m 755 to
+      /usr/local/bin/word in Alpine, which `update` and restarts leave alone). Commands: add TEXT,
+      kept N, broke N, urge (20 min countdown; the end time is saved so leaving keeps it running;
+      Ctrl-C stops), status (score %, streak + best, open promises), quit; `word` alone = prompt.
+      Closed promises are final (no edit/reopen/delete command; ids never reused). Data
+      /root/Documents/myword.json (MYWORD_FILE overrides; MYWORD_URGE_SECONDS is for tests), written
+      atomically, a damaged file is moved aside not overwritten. No trading, charts or market data.
+      Reminder "The market will still be there. There is no rush." on start, status and urge.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
