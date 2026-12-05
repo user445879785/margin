@@ -683,12 +683,23 @@ func ytInfoGet(ctx context.Context, id string, full bool) (*ytInfo, error) {
 		}
 	}
 	if err != nil && ctx.Err() == nil {
-		var out []byte
-		out, err = runYtdlp(ctx, "-J", "--no-playlist", watch)
-		if err == nil {
-			in, err = parseInfo(out)
+		// Without YouTube's HLS lists: Margin plays the plain https formats only, and fetching
+		// the m3u8 list cost ~2 s of a ~10 s open (bridge 0028). A live stream has nothing but
+		// HLS, so a page with no playable picture is asked again the full way.
+		for _, extra := range [][]string{{"--extractor-args", "youtube:skip=hls"}, nil} {
+			var out []byte
+			out, err = runYtdlp(ctx, append(extra, "-J", "--no-playlist", watch)...)
 			if err == nil {
-				in.Full = true
+				in, err = parseInfo(out)
+				if err == nil {
+					in.Full = true
+					if _, ok := pickFormats(in.Formats, 4320, false); !ok && extra != nil {
+						err = errors.New("no plain formats")
+					}
+				}
+			}
+			if err == nil || ctx.Err() != nil {
+				break
 			}
 		}
 	}
