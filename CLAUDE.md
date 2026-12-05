@@ -1365,15 +1365,15 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       fills the screen; drawBar paints the kept text with the bar. No Settings switch (not asked).
       Tests: barstats_test.go. **Not yet verified on the tablet.**
 - [x] **Word: promise tracker** (2026-12-05, apps/word/word.py, test_word.py; user: "track whether I
-      keep my promises to myself", tablet only). One stdlib Python file installed by the Clipboard's
+      keep my promises to myself", tablet only). word.py is the USER'S OWN attached file (myword.zip),
+      kept byte-for-byte: don't rewrite it, change it only when asked. Installed by the Clipboard's
       "Word: install or update..." (apk add python3 curl, fetch from main, install -m 755 to
       /usr/local/bin/word in Alpine, which `update` and restarts leave alone). Commands: add TEXT,
-      kept N, broke N, urge (20 min countdown; the end time is saved so leaving keeps it running;
-      Ctrl-C stops), status (score %, streak + best, open promises), quit; `word` alone = prompt.
-      Closed promises are final (no edit/reopen/delete command; ids never reused). Data
-      /root/Documents/myword.json (MYWORD_FILE overrides; MYWORD_URGE_SECONDS is for tests), written
-      atomically, a damaged file is moved aside not overwritten. No trading, charts or market data.
-      Reminder "The market will still be there. There is no rush." on start, status and urge.
+      kept N [note], broke N [note], urge (20 min countdown, logged), status (score, streak, open
+      promises), quit; `word` alone = prompt. A closed promise answers "Already closed". Data
+      ~/Documents/myword.json = /root/Documents/myword.json (MYWORD_DB overrides). No trading,
+      charts or market data. Known small quirks of the file: an unreadable json gives a Python error
+      (nothing is overwritten); `word quit` on the command line prints the help.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
