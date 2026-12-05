@@ -156,7 +156,10 @@ func (c *console) posterSize() (w, h, gap int) {
 // pbRedraw shows the Playbox page again if it's on screen (an answer came in). Caller holds
 // drawMu.
 func (c *console) pbRedraw() {
-	if c.mode == modePlaybox && c.screenOn && !c.locked && (!c.pb.typing || c.pb.field == "search") {
+	// While typing a search the results (and YouTube's suggestions) come in under the keyboard:
+	// draw them, then the typed text's bar again (2026-12-05: YouTube and Podcasts searches
+	// showed nothing until the keyboard closed).
+	if c.mode == modePlaybox && c.screenOn && !c.locked && (!c.pb.typing || c.pb.field == "search" || c.pb.field == "ytsearch" || c.pb.field == "pcsearch") {
 		c.showPage()
 		if c.pb.typing { // keep the typed text bar above the keyboard
 			c.drawTypeBar()
@@ -1845,6 +1848,14 @@ func (c *console) playboxTap(id string) bool {
 		return false
 	}
 	pb := &c.pb
+	if i, ok := strings.CutPrefix(id, "pb:yt:sug:"); ok { // a YouTube suggestion: search it
+		if k, err := strconv.Atoi(i); err == nil && k >= 0 && k < len(c.yt.sugs) {
+			pb.typing, pb.field, pb.editing = true, "ytsearch", c.yt.sugs[k]
+			c.pbDone(true)
+			c.showPage()
+		}
+		return true
+	}
 	if pb.typing && id != "pb:type:"+pb.field {
 		c.pbDone(false) // a tap elsewhere: what was typed stays
 	}
@@ -2148,6 +2159,27 @@ func (c *console) pbKey(b []byte) {
 				c.pcSearchNow(q)
 				c.pbRedraw()
 			}
+		})
+	}
+	if pb.field == "ytsearch" { // YouTube's own suggestions as you type (a search takes ~12 s)
+		q := pb.editing
+		time.AfterFunc(250*time.Millisecond, func() {
+			drawMu.Lock()
+			still := pb.typing && pb.field == "ytsearch" && pb.editing == q
+			drawMu.Unlock()
+			if !still || strings.TrimSpace(q) == "" {
+				return
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			sugs, err := ytSuggest(ctx, q)
+			drawMu.Lock()
+			defer drawMu.Unlock()
+			if err != nil || !(pb.typing && pb.field == "ytsearch" && pb.editing == q) {
+				return
+			}
+			c.yt.sugs, c.yt.sugFor = sugs, q
+			c.pbRedraw()
 		})
 	}
 	if pb.field == "search" { // search as you type, after a pause (Playbox waits 350 ms)

@@ -36,7 +36,14 @@ func (c *console) rowWhole(r *hrow) *image.RGBA {
 	img := image.NewRGBA(image.Rect(0, r.r.Min.Y, r.contentW, r.r.Max.Y))
 	saved, had := c.sc.x[r.id]
 	c.sc.x[r.id] = 0
+	// The paint sets the row's buttons for the offset it paints at (0): keep the ones for where
+	// the row really is, or taps land where the covers were before the row moved (2026-12-05,
+	// user: "clicking on a video is not clicking it, the range is offset").
+	btns, hadBtns := c.page.rowBtns[r.id]
 	r.paint(img)
+	if hadBtns {
+		c.page.rowBtns[r.id] = btns
+	}
 	if had {
 		c.sc.x[r.id] = saved
 	} else {

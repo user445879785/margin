@@ -203,7 +203,8 @@ func parseFeed(r io.Reader, feed string) (pcShow, []pcEpisode, error) {
 	var f rssFeed
 	d := xml.NewDecoder(r)
 	d.Strict = false
-	d.AutoClose = xml.HTMLAutoClose
+	// No HTMLAutoClose: it takes RSS <link>…</link> for HTML's empty <link>, and the parse loses every
+	// item after it (simplecast feeds: 917 items, 0 episodes; 2026-12-05).
 	d.Entity = xml.HTMLEntity
 	d.CharsetReader = func(charset string, in io.Reader) (io.Reader, error) { return in, nil }
 	if err := d.Decode(&f); err != nil {

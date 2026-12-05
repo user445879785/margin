@@ -379,6 +379,78 @@ func ytSearch(ctx context.Context, q string, n int) ([]ytVideo, error) {
 	return parseFlat(out)
 }
 
+// ytForYouSeeds are the searches recommendations come from: the channels watched most
+// recently (3) and the newest video's title; none = no history yet.
+func ytForYouSeeds(hist []ytVideo, topics []string) []string {
+	var seeds []string
+	seen := map[string]bool{}
+	for _, v := range hist {
+		if len(seeds) == 3 {
+			break
+		}
+		if ch := strings.TrimSpace(v.Channel); ch != "" && !seen[strings.ToLower(ch)] {
+			seen[strings.ToLower(ch)] = true
+			seeds = append(seeds, ch)
+		}
+	}
+	if len(hist) > 0 {
+		words := strings.Fields(hist[0].Title)
+		if len(words) > 6 {
+			words = words[:6]
+		}
+		if t := strings.Join(words, " "); t != "" {
+			seeds = append(seeds, t)
+		}
+	}
+	if len(seeds) < 3 && len(topics) > 0 {
+		seeds = append(seeds, topics[0])
+	}
+	return seeds
+}
+
+// ytForYou: recommendations from the watch history (searches seeded by it, taken in turns,
+// watched videos left out); with no history yet, the week's most watched.
+func ytForYou(ctx context.Context) ([]ytVideo, error) {
+	var hist []ytVideo
+	var topics []string
+	ytData.do(func() {
+		hist = append(hist, ytData.History...)
+		topics = append(topics, ytData.Topics...)
+	})
+	seeds := ytForYouSeeds(hist, topics)
+	if len(seeds) == 0 {
+		return ytTrending(ctx)
+	}
+	watched := map[string]bool{}
+	for _, v := range hist {
+		watched[v.ID] = true
+	}
+	var lists [][]ytVideo
+	var lastErr error
+	for _, q := range seeds {
+		vs, err := ytSearch(ctx, q, 10)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		lists = append(lists, vs)
+	}
+	var out []ytVideo
+	seen := map[string]bool{}
+	for i := 0; i < 10; i++ {
+		for _, l := range lists {
+			if i < len(l) && !watched[l[i].ID] && !seen[l[i].ID] {
+				seen[l[i].ID] = true
+				out = append(out, l[i])
+			}
+		}
+	}
+	if len(out) == 0 && lastErr != nil {
+		return nil, lastErr
+	}
+	return out[:min(len(out), 30)], nil
+}
+
 // ytTrending: YouTube's trending page; when YouTube has none, the most watched of this week.
 func ytTrending(ctx context.Context) ([]ytVideo, error) {
 	out, err := runYtdlp(ctx, "-J", "--flat-playlist", "--playlist-end", "30", "https://www.youtube.com/feed/trending")
@@ -1097,4 +1169,29 @@ func downloadPercent(l string) (float64, bool) {
 		}
 	}
 	return 0, false
+}
+
+// ytSuggestBase answers search suggestions (tests replace it).
+var ytSuggestBase = "https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q="
+
+// ytSuggest: YouTube's search suggestions for q (a fraction of a second; a real search through
+// yt-dlp takes ~12 s on the tablet).
+func ytSuggest(ctx context.Context, q string) ([]string, error) {
+	resp, err := webGetCtx(ctx, ytSuggestBase+url.QueryEscape(q))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var raw []json.RawMessage
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&raw); err != nil {
+		return nil, err
+	}
+	if len(raw) < 2 {
+		return nil, errors.New("no suggestions")
+	}
+	var out []string
+	if err := json.Unmarshal(raw[1], &out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
