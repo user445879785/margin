@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Bluetooth: find Android's sound-route call
+```send
+grep "AudioSystem" /proc/1/root/data/condor/init.log | tail -3; strings /system/lib/libmedia.so | grep -i "setDeviceConnectionState"
+```
+
 ## Bluetooth: why YouTube skips the earbuds (play a video first)
 ```send
 grep -E "playbox: (on the|picture)|bt:|hw" /proc/1/root/data/condor/init.log | tail -40
