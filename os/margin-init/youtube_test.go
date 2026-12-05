@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -492,4 +493,63 @@ func waitHeld(t *testing.T, cond func() bool) {
 		drawMu.Lock()
 	}
 	t.Fatal("timed out")
+}
+
+// Auto quality: the tallest height the measured speed carries with room to spare.
+func TestYtAutoHeight(t *testing.T) {
+	fs := []ytFormat{
+		{ID: "a", URL: "x", Protocol: "https", VCodec: "none", ACodec: "mp4a.40.2", ABR: 128, TBR: 128},
+		{ID: "1080", URL: "x", Protocol: "https", VCodec: "avc1", ACodec: "none", Height: 1080, TBR: 4000},
+		{ID: "720", URL: "x", Protocol: "https", VCodec: "avc1", ACodec: "none", Height: 720, TBR: 2200},
+		{ID: "480", URL: "x", Protocol: "https", VCodec: "avc1", ACodec: "none", Height: 480, TBR: 1000},
+		{ID: "360", URL: "x", Protocol: "https", VCodec: "avc1", ACodec: "none", Height: 360, TBR: 600},
+	}
+	for _, c := range []struct {
+		maxH  int
+		speed float64 // bytes a second
+		want  int
+	}{
+		{1080, 0, 1080},        // unknown: as before
+		{1080, 2 << 20, 1080},  // 2 MB/s: 4.1 Mbit/s fits in 70%
+		{1080, 600 << 10, 720}, // 600 KB/s = 4.9 Mbit/s: 70% = 3.4: 720p (2.3)
+		{1080, 250 << 10, 480}, // 2 Mbit/s: 70% = 1.4: 480p (1.1)
+		{480, 2 << 20, 480},    // the processor's limit stays
+		{1080, 20 << 10, 360},  // nothing fits: the smallest
+	} {
+		if got := ytAutoHeight(fs, c.maxH, c.speed); got != c.want {
+			t.Errorf("max %d at %.0f B/s: %dp, want %dp", c.maxH, c.speed, got, c.want)
+		}
+	}
+}
+
+// A video's addresses come from the VR app's way first (no JavaScript puzzle: seconds, not
+// minutes on the Atom); the web way only when that gives nothing playable.
+func TestYtVideoInfoFastClientFirst(t *testing.T) {
+	playboxTestData(t)
+	var calls []string
+	vr := ""
+	runYtdlpHook = func(args []string) ([]byte, error) {
+		j := strings.Join(args, " ")
+		calls = append(calls, j)
+		if strings.Contains(j, "player_client=android_vr") {
+			if vr == "" {
+				return nil, fmt.Errorf("no formats")
+			}
+			return []byte(vr), nil
+		}
+		return []byte(`{"id":"web","title":"W","formats":[{"format_id":"18","url":"https://x/web","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"https"}]}`), nil
+	}
+	ytInfoMu.Lock()
+	ytInfoCache = map[string]*ytInfo{}
+	ytInfoMu.Unlock()
+	in, err := ytVideoInfo(context.Background(), "vid00000001")
+	if err != nil || len(calls) != 2 || in.Formats[0].URL != "https://x/web" {
+		t.Fatalf("fallback: %v %q %v", err, calls, in)
+	}
+	calls = nil
+	vr = `{"id":"vr","title":"V","formats":[{"format_id":"22","url":"https://x/vr","vcodec":"avc1","acodec":"mp4a","height":720,"protocol":"https"}]}`
+	in, err = ytVideoInfo(context.Background(), "vid00000002")
+	if err != nil || len(calls) != 1 || in.Formats[0].URL != "https://x/vr" {
+		t.Fatalf("fast: %v %q", err, calls)
+	}
 }

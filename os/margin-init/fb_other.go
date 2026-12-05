@@ -12,6 +12,8 @@ func openScreen(rot Rotation) (*Screen, error) {
 
 func setBacklight(percent int) {}
 
+func setBacklightQuiet(percent int) {}
+
 func blankScreen(s *Screen, off bool) {}
 
 func waitVsync(s *Screen) bool { return false }

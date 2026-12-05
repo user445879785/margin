@@ -167,9 +167,24 @@ func splice(a, b net.Conn) {
 	b.Close()
 }
 
+// theTunnel is the running tunnel (nil in tests and before runTunnel).
+var theTunnel *tunnel
+
+// pcTunnelUp: a PC gives the tablet its internet (margin net) right now.
+func pcTunnelUp() bool {
+	t := theTunnel
+	if t == nil {
+		return false
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.ctrl != nil
+}
+
 // runTunnel starts both listeners and restarts them if they fail.
 func runTunnel() {
 	t := newTunnel()
+	theTunnel = t
 	go func() {
 		for {
 			log.Printf("net: tunnel: %v", t.serveTunnel(tunnelAddr))

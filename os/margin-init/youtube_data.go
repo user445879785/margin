@@ -87,6 +87,7 @@ type ytInfo struct {
 	Subs        []addonSubtitle // own captions first, then YouTube's automatic ones
 	Formats     []ytFormat
 	At          time.Time
+	Full        bool // asked YouTube's web way (every height), not only the quick VR app's (360p)
 }
 
 // ytPick is what plays: a picture (with its sound, or a separate sound) at most maxH high.
@@ -259,6 +260,11 @@ func ytdlpArgs() []string {
 	args := []string{ytdlpPath, "--no-warnings", "--ignore-config", "--cache-dir", "/var/cache/margin-yt-dlp", "--socket-timeout", "20"}
 	if proxyAddr != "" {
 		args = append(args, "--proxy", "http://"+proxyAddr)
+	}
+	// Node.js (installed for Claude Code) solves YouTube's puzzle much faster than QuickJS
+	// (~70 s on the Atom); yt-dlp takes the first of these that works.
+	if _, err := os.Stat(alpineRoot + "/usr/bin/node"); err == nil {
+		args = append(args, "--js-runtimes", "node")
 	}
 	if _, err := os.Stat(alpineRoot + "/usr/bin/qjs"); err == nil {
 		args = append(args, "--js-runtimes", "quickjs")
@@ -512,22 +518,42 @@ var (
 	ytInfoBusy  map[string]chan struct{} // being asked now, closed when the answer is in
 )
 
-// ytVideoInfo is a video's page; addresses expire after a few hours, so it's asked again then.
+// ytFastClient is the YouTube app yt-dlp poses as first for a video's addresses.
+var ytFastClient = "android_vr"
+
+// ytVideoInfo is a video's page, the quickest way: YouTube's VR app's addresses need no
+// JavaScript puzzle solved (12-30 s on the Atom, bridge orders 0007-0008, 2026-12-05) but only
+// give 360p; the web way (every height) made yt-dlp solve a puzzle, ~84 s with QuickJS, past the
+// player's limit: "Asking YouTube" for ever. So a video starts at 360p and ytFullInfo fetches
+// the rest while it plays. Addresses expire after a few hours, so they're asked again then.
 func ytVideoInfo(ctx context.Context, id string) (*ytInfo, error) {
+	return ytInfoGet(ctx, id, false)
+}
+
+// ytFullInfo is the web way's page: every height.
+func ytFullInfo(ctx context.Context, id string) (*ytInfo, error) {
+	return ytInfoGet(ctx, id, true)
+}
+
+func ytInfoGet(ctx context.Context, id string, full bool) (*ytInfo, error) {
+	key := id
+	if full {
+		key += "#full"
+	}
 	for {
 		ytInfoMu.Lock()
-		if in := ytInfoCache[id]; in != nil && time.Since(in.At) < 2*time.Hour {
+		if in := ytInfoCache[id]; in != nil && time.Since(in.At) < 2*time.Hour && (in.Full || !full) {
 			ytInfoMu.Unlock()
 			return in, nil
 		}
 		// Already being asked (the video's page asks as it opens; Play right after it must not
 		// start a second yt-dlp, which would halve the speed of both): wait for that answer.
-		wait := ytInfoBusy[id]
+		wait := ytInfoBusy[key]
 		if wait == nil {
 			if ytInfoBusy == nil {
 				ytInfoBusy = map[string]chan struct{}{}
 			}
-			ytInfoBusy[id] = make(chan struct{})
+			ytInfoBusy[key] = make(chan struct{})
 			ytInfoMu.Unlock()
 			break
 		}
@@ -540,15 +566,38 @@ func ytVideoInfo(ctx context.Context, id string) (*ytInfo, error) {
 	}
 	defer func() {
 		ytInfoMu.Lock()
-		close(ytInfoBusy[id])
-		delete(ytInfoBusy, id)
+		close(ytInfoBusy[key])
+		delete(ytInfoBusy, key)
 		ytInfoMu.Unlock()
 	}()
-	out, err := runYtdlp(ctx, "-J", "--no-playlist", "https://www.youtube.com/watch?v="+id)
-	if err != nil {
-		return nil, err
+	watch := "https://www.youtube.com/watch?v=" + id
+	var in *ytInfo
+	err := errors.New("")
+	if !full {
+		var out []byte
+		out, err = runYtdlp(ctx, "--extractor-args", "youtube:player_client="+ytFastClient, "-J", "--no-playlist", watch)
+		if err == nil {
+			in, err = parseInfo(out)
+			if err == nil {
+				if _, ok := pickFormats(in.Formats, 1080, false); !ok {
+					err = errors.New("no playable picture from " + ytFastClient)
+				}
+			}
+		}
+		if err != nil && ctx.Err() == nil {
+			log.Printf("youtube: %s: %v; asking the web way", id, err)
+		}
 	}
-	in, err := parseInfo(out)
+	if err != nil && ctx.Err() == nil {
+		var out []byte
+		out, err = runYtdlp(ctx, "-J", "--no-playlist", watch)
+		if err == nil {
+			in, err = parseInfo(out)
+			if err == nil {
+				in.Full = true
+			}
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -556,7 +605,9 @@ func ytVideoInfo(ctx context.Context, id string) (*ytInfo, error) {
 	if len(ytInfoCache) > 40 {
 		ytInfoCache = map[string]*ytInfo{}
 	}
-	ytInfoCache[id] = in
+	if old := ytInfoCache[id]; old == nil || in.Full || !old.Full {
+		ytInfoCache[id] = in
+	}
 	ytInfoMu.Unlock()
 	return in, nil
 }

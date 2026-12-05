@@ -490,7 +490,7 @@ func (c *console) ytOpen(v ytVideo) {
 	st := &ytPageState{v: v, loading: true, scrollY: c.scrollY()}
 	c.yt.sel = st
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 		in, err := ytVideoInfo(ctx, v.ID)
 		drawMu.Lock()
@@ -711,7 +711,7 @@ func (c *console) ytChannelPage() *page {
 // ytPrepare asks YouTube for a video's addresses (in the player, off the screen's lock).
 func ytPrepare(id string) func(*videoReq) error {
 	return func(r *videoReq) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 		in, err := ytVideoInfo(ctx, id)
 		if err != nil {
@@ -726,8 +726,29 @@ func ytPrepare(id string) func(*videoReq) error {
 		if chipReady() {
 			maxH, lowH = 1080, 480
 		}
+		r.upgrade = nil
+		if r.ytWant > 0 && !in.Full { // a height picked in the player: every height is needed
+			if full, err := ytFullInfo(ctx, id); err == nil {
+				in = full
+			}
+		}
+		if !in.Full && r.ytWant == 0 {
+			smooth := maxH
+			r.upgrade = func() (int, []int) {
+				ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+				defer cancel()
+				full, err := ytFullInfo(ctx, id)
+				if err != nil {
+					log.Printf("youtube: %s: the other heights: %v", id, err)
+					return 0, nil
+				}
+				return ytAutoHeight(full.Formats, smooth, ytMeasuredSpeed(ctx, full.Formats)), ytHeights(full.Formats)
+			}
+		}
 		if r.ytWant > 0 { // picked in the player (video_quality.go)
 			maxH, lowH = r.ytWant, 0
+		} else if runYtdlpHook == nil { // (tests fake yt-dlp: no real addresses) by the internet's speed (youtube_speed.go)
+			maxH = ytAutoHeight(in.Formats, maxH, ytMeasuredSpeed(ctx, in.Formats))
 		}
 		pick, ok := pickFormats(in.Formats, maxH, false)
 		if !ok {

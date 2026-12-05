@@ -1439,6 +1439,27 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       start; a disconnect or turning off unroutes (sound back on the speaker). init.log at start:
       "bt: at start: switch X, N known devices". Tests: video_gestures_test.go,
       TestBluetoothCallsKnownAtOnce. **Not verified on the tablet.**
+- [x] **YouTube stuck on "Asking YouTube", slow download; thin sliders, CC/HD icons (2026-12-05,
+      bridge orders 0007-0009 on margin-results branch claude/bold-planck-3drmio).** Findings: yt-dlp's
+      web way solves a JavaScript puzzle; with QuickJS that took ~84 s on the Atom (13 s with no JS
+      runtime, but then only 144/240p), so with the rest it hit ytPrepare's 90 s limit (init.log full
+      of "0 KB in 90.0 s (signal: killed)"). android_vr (player_client) needs no puzzle: 12-30 s but
+      only format 18 (360p muxed) now. Node.js (Alpine's, installed for Claude Code) solves it in
+      42-52 s with every height (720p-2160p). Speeds (10 MB): Wi-Fi direct 3.3-3.9 MB/s, through
+      margin-init's proxy 0.10 MB/s (YouTube) / 1.27 MB/s (plain file): the relay went through the
+      proxy. Fixes: ytVideoInfo = android_vr first (starts at 360p), web way only if that gives
+      nothing; ytFullInfo (web way, `--js-runtimes node` then quickjs) runs while it plays and
+      videoReq.upgrade switches to the auto height (youtube_speed.go: first MB of a small stream
+      timed, kept 10 min; tallest height whose rate is at most 70% of the speed, within ytSmoothMax)
+      and fills the quality list; picking a height waits for the full info. ytPrepare/page limits
+      150 s. relayClient goes straight over Wi-Fi unless `margin net` gives the internet
+      (pcTunnelUp). Why the proxy itself is slow is not known yet. Player: brightness/volume = 200
+      points a screen height (half a screen = 0..100), value applied once a frame (videoBarFrame;
+      setBacklightQuiet: no log line, max read once: the log line per move made it lag), thin line
+      bar with its % (barW 150 part, only its rows redrawn); CC icon (badge, filled when on) and an
+      HD/SD/4K badge + height at the top right, each opens a short list (ccOpen: v:c:<i>; quality
+      list as before); the ⚙ panel's Subtitles row opens the CC list. Tests: TestVideoCCAndQualityIcons,
+      TestYtAutoHeight, TestYtVideoInfoFastClientFirst. **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

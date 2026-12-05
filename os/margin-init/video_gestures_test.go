@@ -102,7 +102,7 @@ func TestVideoScrubFollowsAndPreviews(t *testing.T) {
 	}
 }
 
-// Brightness and volume: a whole screen's height is the whole range, the slop doesn't make
+// Brightness and volume: half the screen's height is 100 points, the slop doesn't make
 // them jump, and a vertical bar shows.
 func TestVideoBarsGentle(t *testing.T) {
 	c := testConsole(t)
@@ -118,9 +118,10 @@ func TestVideoBarsGentle(t *testing.T) {
 	if cfg.Volume != 50 {
 		t.Fatalf("volume %d just past the slop, want 50 (no jump)", cfg.Volume)
 	}
-	c.touchAt(W-300, H/2-30-H/4, false, true, false)
+	c.touchAt(W-300, H/2-30-H/8, false, true, false)
+	v.gest.flush() // set once a frame, from the latest place
 	if cfg.Volume != 75 {
-		t.Fatalf("volume %d after a quarter of the screen, want 75", cfg.Volume)
+		t.Fatalf("volume %d after an eighth of the screen, want 75", cfg.Volume)
 	}
 	if v.bar != "volume" || v.barVal != 75 {
 		t.Fatalf("bar %q %d", v.bar, v.barVal)
@@ -129,7 +130,7 @@ func TestVideoBarsGentle(t *testing.T) {
 	if !strings.Contains(c.videoGestureKey(), "volume75") {
 		t.Fatalf("overlay key %q doesn't show the bar", c.videoGestureKey())
 	}
-	c.touchAt(W-300, H/2-30-H/4, false, false, true)
+	c.touchAt(W-300, H/2-30-H/8, false, false, true)
 }
 
 // The settings panel lists what's playing and its rows answer; a tap outside closes it.
@@ -165,12 +166,69 @@ func TestVideoSettingsPanel(t *testing.T) {
 	}
 	c.touchAt(cc.Min.X+20, cc.Min.Y+20, true, false, false)
 	c.touchAt(cc.Min.X+20, cc.Min.Y+20, false, false, true)
-	if v.subLang != "en" || !v.menuOpen {
-		t.Fatalf("subtitles %q, panel open %v after tapping the row", v.subLang, v.menuOpen)
+	if !v.ccOpen {
+		t.Fatal("the subtitles row didn't open the subtitles list")
 	}
+	tapID(t, c, v, "v:c:1")
+	if v.subLang != "en" || v.ccOpen {
+		t.Fatalf("subtitles %q, list open %v after picking English", v.subLang, v.ccOpen)
+	}
+	c.videoTap("v:menu")
 	c.touchAt(20, 20, true, false, false)
 	c.touchAt(20, 20, false, false, true)
 	if v.menuOpen {
 		t.Fatal("a tap outside didn't close the panel")
+	}
+}
+
+// tapID taps the player's button id where it is drawn.
+func tapID(t *testing.T, c *console, v *videoPlayer, id string) {
+	t.Helper()
+	c.videoCompose()
+	for _, b := range v.buttons {
+		if b.id == id {
+			c.touchAt(b.r.Min.X+20, b.r.Min.Y+20, true, false, false)
+			c.touchAt(b.r.Min.X+20, b.r.Min.Y+20, false, false, true)
+			return
+		}
+	}
+	t.Fatalf("no button %s", id)
+}
+
+// The CC and quality icons sit at the top right and open their short lists.
+func TestVideoCCAndQualityIcons(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	v := gestPlayer(t, c)
+	v.subLangs = []string{"en", "fr"}
+	v.req.ytHeight, v.req.ytHeights = 720, []int{720, 480, 360}
+	c.videoCompose()
+	var ccR, qR image.Rectangle
+	for _, b := range v.buttons {
+		switch b.id {
+		case "v:cc":
+			ccR = b.r
+		case "v:quality":
+			qR = b.r
+		}
+	}
+	if ccR.Empty() || qR.Empty() || ccR.Min.X < c.s.fbW/2 || qR.Min.X < c.s.fbW/2 || qR.Max.X > ccR.Min.X {
+		t.Fatalf("cc %v quality %v: want both at the top right, CC rightmost", ccR, qR)
+	}
+	tapID(t, c, v, "v:cc")
+	if !v.ccOpen {
+		t.Fatal("the CC icon didn't open its list")
+	}
+	tapID(t, c, v, "v:c:2")
+	if v.subLang != "fr" {
+		t.Fatalf("subtitles %q, want fr", v.subLang)
+	}
+	tapID(t, c, v, "v:quality")
+	if !v.qualityOpen {
+		t.Fatal("the quality icon didn't open its list")
+	}
+	if qualityBadge("1080p") != "HD" || qualityBadge("480p") != "SD" || qualityBadge("4K") != "4K" {
+		t.Fatal("quality badges")
 	}
 }
