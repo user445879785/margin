@@ -591,7 +591,10 @@ var (
 )
 
 // ytFastClient is the YouTube app yt-dlp poses as first for a video's addresses.
-var ytFastClient = "android_vr"
+// Empty since 2026-12-05 (bridge 0020): without a PO token android_vr's addresses serve the
+// first MB and then answer 403, so videos failed with "5XX" through the relay. The web way
+// (Node solves the puzzle) is the one that plays.
+var ytFastClient = ""
 
 // ytVideoInfo is a video's page, the quickest way: YouTube's VR app's addresses need no
 // JavaScript puzzle solved (12-30 s on the Atom, bridge orders 0007-0008, 2026-12-05) but only
@@ -645,7 +648,7 @@ func ytInfoGet(ctx context.Context, id string, full bool) (*ytInfo, error) {
 	watch := "https://www.youtube.com/watch?v=" + id
 	var in *ytInfo
 	err := errors.New("")
-	if !full {
+	if !full && ytFastClient != "" {
 		var out []byte
 		out, err = runYtdlp(ctx, "--extractor-args", "youtube:player_client="+ytFastClient, "-J", "--no-playlist", watch)
 		if err == nil {

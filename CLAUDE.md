@@ -1472,6 +1472,17 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       used xml.HTMLAutoClose, which closes RSS `<link>` at once and loses the items; removed
       (TestParseFeedWithLinks). The working rules learned so far went into the margin skill.
       Still open: opening a YouTube video is slow (bridge 0013 asks for the log).
+- [x] **YouTube "5XX", battery 0%, update progress (2026-12-05, bridge 0016-0020).** (1) yt-dlp's
+      android_vr addresses (format 18) serve the first ~1 MB without a GVS PO token, then 403
+      (yt-dlp itself: "HTTP Error 403"); the relay's 10 MB pieces failed = ffmpeg's "5XX". The
+      fast android_vr path is off (ytFastClient ""): videos come the web way (Node), ~40-50 s to
+      open. curl tests: googlevideo answers 302 then 206; through the proxy 1.3 MB/s, direct 0.27
+      MB/s this time (order 0009 found the reverse: measure again before trusting either). (2) The
+      cw2015 gauge says capacity 0 while charging at 3.84 V (status Charging, health Good): the
+      status bar estimates from voltage_now when capacity is 0 (ui.VoltagePercent, 3.45-4.15 V).
+      (3) update.sh prints each package built and every 5 s the elapsed time, compile/link, CPU and
+      free memory. (4) Playbox's pbRedraw waits while a finger/scroll/slide is moving (the
+      YouTube/Podcasts scroll glitch). (5) The player's failure screen cuts addresses (videoErr).
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

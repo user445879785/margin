@@ -526,6 +526,9 @@ func TestYtAutoHeight(t *testing.T) {
 // minutes on the Atom); the web way only when that gives nothing playable.
 func TestYtVideoInfoFastClientFirst(t *testing.T) {
 	playboxTestData(t)
+	old := ytFastClient
+	ytFastClient = "android_vr" // the path is kept, off by default
+	defer func() { ytFastClient = old }()
 	var calls []string
 	vr := ""
 	runYtdlpHook = func(args []string) ([]byte, error) {
@@ -620,5 +623,22 @@ func TestYouTubeForYou(t *testing.T) {
 	}
 	if strings.Join(ids, ",") != "Che11111111,Gop11111111,How11111111,samesamesam" {
 		t.Fatalf("recommended %q", ids)
+	}
+}
+
+// By default a video's addresses come the web way only (android_vr's stop after 1 MB).
+func TestYtVideoInfoWebWayByDefault(t *testing.T) {
+	playboxTestData(t)
+	var calls []string
+	runYtdlpHook = func(args []string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return []byte(`{"id":"web","title":"W","formats":[{"format_id":"18","url":"https://x/web","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"https"}]}`), nil
+	}
+	ytInfoMu.Lock()
+	ytInfoCache = map[string]*ytInfo{}
+	ytInfoMu.Unlock()
+	in, err := ytVideoInfo(context.Background(), "vid00000003")
+	if err != nil || len(calls) != 1 || strings.Contains(calls[0], "android_vr") || !in.Full {
+		t.Fatalf("%v %q", err, calls)
 	}
 }
