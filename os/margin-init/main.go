@@ -74,6 +74,8 @@ func main() {
 			os.Exit(runSomaCheck())
 		case "hwplay": // margin-init hwplay <file> [seconds]: Android's own player, a test (hwplay_linux.go)
 			os.Exit(runHWPlay(os.Args[2:]))
+		case "bt": // margin-init bt scan | connect <name>: Bluetooth through Android's stack, a test (bt_linux.go)
+			os.Exit(runBT(os.Args[2:]))
 		case "soma-plan": // margin-init soma-plan "Name" YYYY-MM-DD < plan: a plan project (work_plans.go)
 			os.Exit(runSomaPlan(os.Args[2:]))
 		case "claude": // the Terminal's Claude tab (claude.go); also /usr/local/bin/claude in Alpine
