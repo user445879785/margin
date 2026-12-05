@@ -1483,6 +1483,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       (3) update.sh prints each package built and every 5 s the elapsed time, compile/link, CPU and
       free memory. (4) Playbox's pbRedraw waits while a finger/scroll/slide is moving (the
       YouTube/Podcasts scroll glitch). (5) The player's failure screen cuts addresses (videoErr).
+- [x] **YouTube player overlay redone + More videos (2026-12-05, video.go, video_more.go; user's photo of
+      the YouTube app: "work towards this").** Top: soft fade, plain X, bold title (clean "…") with
+      the channel under it, plain icons right (1×, flip, SD/HD + height, CC, ⚙; no capsules). Middle:
+      −10 / play / +10 truly centred (W/2 ±230). Bottom: fade, "pos / dur" capsule, chapter capsule
+      "name ›" (v:nextch), thin track with a red played part and red knob (placed by whole seconds,
+      as the overlay is kept per second), "More videos" capsule right (YouTube only). More videos:
+      a sheet over the lower picture (YouTube search for the title's first 6 words, the playing one
+      left out), cards slide sideways with the finger (touch kind "more"), tap plays; play buttons and
+      timeline hidden while it's open. Tests: video_controls_shot_test.go (MARGIN_SHOTS saves PNGs;
+      rotate +90 to see landscape). **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
