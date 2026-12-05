@@ -1979,7 +1979,7 @@ func (c *console) videoTouch(p TouchPoint) {
 		t.startBrightness, t.startVolume = c.cfg.Brightness, pbSettingsNow().Volume
 		if v.controls && !v.menuOpen && !v.qualityOpen && !v.ccOpen && v.probe != nil && v.probe.duration > 0 {
 			// The whole timeline band answers (the line itself is thin), from the first touch.
-			if tr := c.videoTrack(); (image.Point{x, y}).In(image.Rect(tr.Min.X-60, tr.Min.Y-70, tr.Max.X+60, H)) {
+			if tr := c.videoTrack(); (image.Point{x, y}).In(image.Rect(tr.Min.X-80, tr.Min.Y-90, tr.Max.X+80, H)) {
 				t.kind, t.scrubbing = "scrub", true
 				v.scrub = c.trackTime(x)
 				c.videoWantPreview(v, v.scrub)
@@ -2212,7 +2212,7 @@ func ovTextCenter(img *image.RGBA, f font.Face, cx, cy int, s string) {
 // videoTrack is the timeline's rectangle (landscape).
 func (c *console) videoTrack() image.Rectangle {
 	W, H := c.s.fbW, c.s.fbH
-	return image.Rect(300, H-110, W-300, H-96)
+	return image.Rect(180, H-120, W-180, H-80)
 }
 
 func (c *console) trackTime(x int) float64 {
