@@ -32,6 +32,7 @@ var ytPrefetchInTests bool
 
 // ytPrefetchSet replaces the videos to ask for ahead, best first.
 func ytPrefetchSet(ids []string) {
+	ytzygWarm() // YouTube is on screen: have yt-dlp loaded before the first tap
 	ytPf.mu.Lock()
 	defer ytPf.mu.Unlock()
 	ytPf.want = ytPf.want[:0]

@@ -288,6 +288,17 @@ func runYtdlp(ctx context.Context, args ...string) ([]byte, error) {
 		return nil, err
 	}
 	run := func() ([]byte, error) {
+		// The warm yt-dlp first (ytzyg_linux.go): no Python start, no import of yt-dlp.
+		if out, errs, code, err := ytzygRun(ctx, append(ytdlpArgs()[1:], args...)); err != errYtzygUnreachable {
+			if err == nil && code != 0 {
+				msg := strings.TrimPrefix(lastLines(strings.TrimSpace(errs), 1), "ERROR: ")
+				if msg == "" {
+					msg = fmt.Sprintf("exit status %d", code)
+				}
+				err = errors.New(msg)
+			}
+			return out, err
+		}
 		cmd := alpineCtxCmd(ctx, "/usr/bin/python3", append(ytdlpArgs(), args...)...)
 		var errb strings.Builder
 		cmd.Stderr = &errb
