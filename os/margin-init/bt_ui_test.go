@@ -4,6 +4,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The pane's reading of the helper's lines, and its commands back (a fake helper).
@@ -175,5 +176,171 @@ func TestBluetoothCallsKnownAtOnce(t *testing.T) {
 	}
 	if v := btSnapshot(); len(v.known) != 0 {
 		t.Fatalf("still known: %+v", v.known)
+	}
+}
+
+// Portrait Settings is about 620px wide. The old clip (pw-520) left ~100px, so a name like
+// "Amine's AirPods Pro" was cut to a few letters and sat on top of the status and Forget.
+func TestBluetoothLongNameFitsRow(t *testing.T) {
+	const pw = 1200 - 500 - 80
+	name := "Amine's AirPods Pro Max"
+	f := apple()
+	old := clip(f.body, name, pw-520)
+	got := clip(f.body, name, btNameBudget(pw-btForgetW))
+	if got == old || len([]rune(got)) < len([]rune(old))+8 {
+		t.Fatalf("name %q, old clip %q (budget %d, old %d)", got, old, btNameBudget(pw-btForgetW), pw-520)
+	}
+}
+
+// After a disconnect, tapping a known device connects it. It does not bond, so it does not
+// need pairing mode or Forget.
+func TestBluetoothReconnectKnownWithoutBond(t *testing.T) {
+	c := testConsole(t)
+	btFile = t.TempDir() + "/bt.json"
+	pr, pw := io.Pipe()
+	got := make(chan string, 16)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := pr.Read(buf)
+			if err != nil {
+				return
+			}
+			for _, l := range strings.Split(strings.TrimSpace(string(buf[:n])), "\n") {
+				got <- l
+			}
+		}
+	}()
+	p := &btProc{in: pw, lines: make(chan string)}
+	mac := "11:22:33:44:55:66"
+	bt.Lock()
+	bt.p, bt.on, bt.ready, bt.held = p, true, true, true
+	bt.devs, bt.pending, bt.how = nil, "", ""
+	bt.conn = mac
+	bt.known = []btDev{{mac, "Amine's AirPods Pro"}}
+	bt.noauto = nil
+	bt.scanning = false
+	bt.Unlock()
+	oldPause, oldWait, oldDrop := btDiscoveryPause, btConnectWait, btDropRetry
+	btDiscoveryPause, btConnectWait, btDropRetry = 0, time.Hour, time.Hour
+	defer func() {
+		btDiscoveryPause, btConnectWait, btDropRetry = oldPause, oldWait, oldDrop
+		bt.Lock()
+		bt.attempt++
+		bt.p, bt.on, bt.held, bt.known, bt.pending, bt.conn, bt.noauto, bt.how = nil, false, false, nil, "", "", nil, ""
+		bt.Unlock()
+	}()
+
+	drawMu.Lock()
+	c.mode, c.setPane = modeSettings, "bluetooth"
+	c.btTap("bt:dev:0")
+	drawMu.Unlock()
+	for _, w := range []string{"unroute " + mac, "disconnect " + mac} {
+		if l := <-got; l != w {
+			t.Fatalf("disconnect: %q, want %q", l, w)
+		}
+	}
+	if v := btSnapshot(); v.conn != "" || !v.noauto[mac] || !strings.Contains(v.msg, "Tap it") {
+		t.Fatalf("after disconnect: %+v", v)
+	}
+
+	drawMu.Lock()
+	c.btTap("bt:dev:0")
+	drawMu.Unlock()
+	for _, w := range []string{"stop", "connect " + mac} {
+		select {
+		case l := <-got:
+			if l != w {
+				t.Fatalf("reconnect: %q, want %q", l, w)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out waiting for %q", w)
+		}
+	}
+	select {
+	case l := <-got:
+		if strings.HasPrefix(l, "bond") || strings.HasPrefix(l, "unbond") {
+			t.Fatalf("reconnect asked to pair again: %q", l)
+		}
+	case <-time.After(200 * time.Millisecond):
+	}
+	if v := btSnapshot(); v.pending != mac || v.how != "connect" || !strings.Contains(v.msg, "Connecting") {
+		t.Fatalf("reconnect state: %+v", v)
+	}
+}
+
+// A connect that never comes up stops saying "Connecting…" and does not tell you to Forget.
+// An a2dp "disconnected" while we're still trying (the profile's idle state) must not cancel it.
+func TestBluetoothConnectGivesUpClearly(t *testing.T) {
+	c := testConsole(t)
+	btFile = t.TempDir() + "/bt.json"
+	pr, pw := io.Pipe()
+	got := make(chan string, 16)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := pr.Read(buf)
+			if err != nil {
+				return
+			}
+			for _, l := range strings.Split(strings.TrimSpace(string(buf[:n])), "\n") {
+				got <- l
+			}
+		}
+	}()
+	p := &btProc{in: pw, lines: make(chan string)}
+	mac := "11:22:33:44:55:66"
+	bt.Lock()
+	bt.p, bt.on, bt.ready, bt.held = p, true, true, true
+	bt.devs, bt.pending, bt.conn, bt.how = nil, "", "", ""
+	bt.known = []btDev{{mac, "Buds"}}
+	bt.noauto = nil
+	bt.scanning = false
+	bt.Unlock()
+	oldPause, oldWait, oldTries := btDiscoveryPause, btConnectWait, btConnectTries
+	btDiscoveryPause = 0
+	btConnectWait = 30 * time.Millisecond
+	btConnectTries = 2
+	defer func() {
+		btDiscoveryPause, btConnectWait, btConnectTries = oldPause, oldWait, oldTries
+		bt.Lock()
+		bt.attempt++
+		bt.p, bt.on, bt.held, bt.known, bt.pending, bt.conn, bt.how = nil, false, false, nil, "", "", ""
+		bt.Unlock()
+	}()
+
+	c.btEvent(p, "state 1")
+	c.btEvent(p, "a2dp "+mac+" 0")
+	if v := btSnapshot(); v.pending != mac {
+		t.Fatalf("idle a2dp cancelled the connect: %+v", v)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		v := btSnapshot()
+		if v.pending == "" && strings.Contains(v.msg, "no need to forget") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no clear failure: %+v", v)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	nConnect := 0
+	timeout := time.After(time.Second)
+	for {
+		select {
+		case l := <-got:
+			if strings.HasPrefix(l, "connect ") {
+				nConnect++
+				if nConnect >= 2 {
+					return
+				}
+			}
+		case <-timeout:
+			if nConnect < 2 {
+				t.Fatalf("retried connect %d times, want 2", nConnect)
+			}
+			return
+		}
 	}
 }

@@ -34,6 +34,9 @@ var bt struct {
 	noauto   map[string]bool // ones the user disconnected: left alone until restart or a tap
 	speaker  bool            // the player's Sound switch: the speaker while earbuds are connected
 	tryNext  int             // the known device to call next (btTryKnown)
+	how      string          // "connect" or "bond" while pending is set
+	attempt  int             // bumped to cancel an in-flight connect or pair
+	tries    int             // connect/bond commands sent for this attempt
 }
 
 // btFile keeps the switch and the known devices across restarts.
@@ -92,12 +95,36 @@ func (c *console) btAutostart() {
 
 var btRetryEvery = 20 * time.Second
 
-// btTryKnown calls the next known device directly (2026-12-05, user: "after restart connect
-// automatically"). Earbuds out of their case answer a call from a device they were paired with,
-// but don't show up in a scan unless they are in pairing mode, so waiting to find them in a
-// scan never connected them. Caller holds bt's lock.
+// A link is a few short tries with a status, not one long "Connecting…" (it used to sit there
+// 25–30s, then often demand pairing mode). Known devices are connected, not bonded again:
+// bonding one that is already paired fails unless it is in pairing mode, which is why a
+// reconnect kept needing Forget.
+var (
+	btConnectWait    = 8 * time.Second
+	btPairWait       = 12 * time.Second
+	btDiscoveryPause = 450 * time.Millisecond // cancel-discovery must finish before a page
+	btDropRetry      = 3 * time.Second
+	btConnectTries   = 3
+)
+
+// btForgetW is the Forget column. The name gets the rest of the row; the status sits under the
+// name, so it does not take width from it. On the portrait screen the pane is ~620px, and
+// clipping to pw-520 left about 100px ("Sound…").
+const btForgetW = 170
+
+func btNameBudget(textW int) int {
+	w := textW - 48
+	if w < 80 {
+		w = 80
+	}
+	return w
+}
+
+// btTryKnown calls the next known device directly (earbuds out of their case answer a call from
+// a device they were paired with, but don't show up in a scan unless they are in pairing mode).
+// Caller holds bt's lock.
 func (c *console) btTryKnown(p *btProc) {
-	if bt.conn != "" || bt.pending != "" {
+	if bt.conn != "" || bt.pending != "" || len(bt.known) == 0 {
 		return
 	}
 	for range bt.known {
@@ -106,27 +133,116 @@ func (c *console) btTryKnown(p *btProc) {
 		if bt.noauto[k.mac] {
 			continue
 		}
-		mac := k.mac
-		bt.pending, bt.msg = mac, "Connecting to "+k.name+"…"
-		if bt.scanning {
-			p.send("stop")
-		}
-		p.send("connect " + mac)
-		go func() {
-			time.Sleep(15 * time.Second)
-			bt.Lock()
-			if bt.pending == mac && bt.conn == "" {
-				bt.pending, bt.msg = "", ""
-				if bt.p == p && bt.on && !bt.scanning { // it didn't answer: look for others again
-					bt.scanning = true
-					p.send("scan")
-				}
-			}
-			bt.Unlock()
-			c.btRedrawSoon()
-		}()
+		c.btArm(p, k.mac, k.name, "connect")
 		return
 	}
+}
+
+func btLabel(name, mac string) string {
+	if name != "" {
+		return name
+	}
+	return mac
+}
+
+// btNameOf is the best name we have. Caller holds bt's lock.
+func btNameOf(mac string) string {
+	for _, d := range bt.devs {
+		if d.mac == mac && d.name != "" {
+			return d.name
+		}
+	}
+	for _, k := range bt.known {
+		if k.mac == mac && k.name != "" {
+			return k.name
+		}
+	}
+	return ""
+}
+
+// btArm starts a connect (known device, or a bond that just finished) or a pair (a new device).
+// Caller holds bt's lock. Discovery is stopped first: paging while a scan is up is how a
+// reconnect dies and then only works from pairing mode.
+func (c *console) btArm(p *btProc, mac, name, how string) {
+	if name == "" {
+		name = btNameOf(mac)
+	}
+	bt.attempt++
+	id := bt.attempt
+	bt.tries = 0
+	bt.pending = mac
+	bt.how = how
+	label := btLabel(name, mac)
+	if how == "bond" {
+		bt.msg = "Pairing " + label + "… the light should be flashing."
+	} else {
+		bt.msg = "Connecting to " + label + "…"
+	}
+	p.send("stop")
+	bt.scanning = false
+	go c.btIssue(p, mac, how, id, true)
+	go c.btWatch(p, mac, name, how, id)
+}
+
+func (c *console) btIssue(p *btProc, mac, how string, id int, pause bool) {
+	if pause && btDiscoveryPause > 0 {
+		time.Sleep(btDiscoveryPause)
+	}
+	bt.Lock()
+	defer bt.Unlock()
+	if bt.p != p || bt.pending != mac || bt.attempt != id || bt.conn != "" {
+		return
+	}
+	bt.tries++
+	p.send(how + " " + mac)
+}
+
+// btWatch retries a connect that didn't come up, then says so. It does not turn a failed
+// reconnect into "put it in pairing mode" — Forget stays optional.
+func (c *console) btWatch(p *btProc, mac, name, how string, id int) {
+	wait := btConnectWait
+	if how == "bond" {
+		wait = btPairWait
+	}
+	time.Sleep(wait)
+	bt.Lock()
+	if bt.p != p || bt.pending != mac || bt.attempt != id || bt.conn != "" {
+		bt.Unlock()
+		return
+	}
+	label := btLabel(name, mac)
+	if how == "bond" {
+		// No bond event: it may already be paired. A connect does not wipe that.
+		bt.how = "connect"
+		bt.tries = 0
+		bt.msg = "No pairing answer from " + label + ". Trying to connect…"
+		bt.Unlock()
+		c.btRedrawSoon()
+		go c.btIssue(p, mac, "connect", id, false)
+		go c.btWatch(p, mac, name, "connect", id)
+		return
+	}
+	if bt.tries < btConnectTries {
+		n := bt.tries + 1
+		bt.msg = "Still connecting to " + label + "… (" + strconv.Itoa(n) + " of " + strconv.Itoa(btConnectTries) + ")"
+		bt.Unlock()
+		c.btRedrawSoon()
+		go c.btIssue(p, mac, "connect", id, false)
+		go c.btWatch(p, mac, name, "connect", id)
+		return
+	}
+	bt.pending, bt.how = "", ""
+	if btIsKnown(mac) {
+		bt.msg = "Couldn't reach " + label + ". Tap it to try again — no need to forget it. Bring it closer or take it out of the case."
+	} else {
+		bt.msg = "Couldn't pair " + label + ". Put it in pairing mode (light flashing) and tap it again."
+	}
+	if bt.on && bt.ready && bt.p == p {
+		bt.scanning = true
+		p.send("scan")
+	}
+	bt.Unlock()
+	c.btRedrawSoon()
 }
 
 // btForget removes a device: disconnected, its pairing deleted in Android's stack, out of My
@@ -149,6 +265,8 @@ func btForget(mac string) {
 	if bt.pending == mac {
 		bt.pending = ""
 	}
+	bt.attempt++
+	bt.how = ""
 	var keep []btDev
 	for _, k := range bt.known {
 		if k.mac != mac {
@@ -220,12 +338,20 @@ type btView struct {
 	devs                []btDev
 	pending, conn, msg  string
 	known               []btDev
+	how                 string
+	noauto              map[string]bool
 }
 
 func btSnapshot() btView {
 	bt.Lock()
 	defer bt.Unlock()
-	return btView{bt.on, bt.ready, bt.scanning, append([]btDev(nil), bt.devs...), bt.pending, bt.conn, bt.msg, append([]btDev(nil), bt.known...)}
+	na := make(map[string]bool, len(bt.noauto))
+	for mac, on := range bt.noauto {
+		if on {
+			na[mac] = true
+		}
+	}
+	return btView{bt.on, bt.ready, bt.scanning, append([]btDev(nil), bt.devs...), bt.pending, bt.conn, bt.msg, append([]btDev(nil), bt.known...), bt.how, na}
 }
 
 // btRedrawSoon redraws Settings > Bluetooth if it's on screen (at most every 250 ms).
@@ -351,6 +477,8 @@ func (c *console) btTurnOn() {
 		bt.Lock()
 		held := bt.held
 		if bt.p == p {
+			bt.attempt++
+			bt.how = ""
 			bt.p, bt.on, bt.ready, bt.scanning, bt.conn, bt.pending, bt.held = nil, false, false, false, "", "", false
 			if bt.msg == "" || bt.msg == "Turning on…" {
 				bt.msg = "Bluetooth stopped."
@@ -369,7 +497,8 @@ func (c *console) btTurnOn() {
 func (c *console) btTurnOff() {
 	bt.Lock()
 	p, conn := bt.p, bt.conn
-	bt.on, bt.ready, bt.scanning, bt.pending, bt.msg = false, false, false, "", ""
+	bt.on, bt.ready, bt.scanning, bt.pending, bt.how, bt.msg = false, false, false, "", "", ""
+	bt.attempt++
 	bt.Unlock()
 	if p == nil {
 		return
@@ -431,37 +560,46 @@ func (c *console) btEvent(p *btProc, line string) {
 			bt.devs = append(bt.devs, btDev{mac, name})
 		}
 		if btIsKnown(mac) && bt.conn == "" && bt.pending == "" && !bt.noauto[mac] {
-			bt.pending, bt.msg = mac, "Connecting to "+name+"…"
-			p.send("stop")
-			p.send("connect " + mac)
-			go func() {
-				time.Sleep(25 * time.Second)
-				bt.Lock()
-				if bt.pending == mac && bt.conn == "" {
-					bt.pending, bt.msg = "", ""
-				}
-				bt.Unlock()
-				c.btRedrawSoon()
-			}()
+			c.btArm(p, mac, name, "connect")
 		}
 	case "bond":
 		if len(f) < 3 || f[1] != bt.pending {
 			return
 		}
 		switch f[2] {
+		case "1":
+			if bt.how == "bond" {
+				bt.msg = "Pairing " + btLabel(btNameOf(f[1]), f[1]) + "…"
+			}
 		case "2":
+			if bt.how == "connect" {
+				return // already paired; a bond echo must not restart the connect
+			}
 			bt.msg = "Paired. Connecting the sound…"
-			p.send("connect " + f[1])
+			bt.how = "connect"
+			bt.tries = 0
+			bt.attempt++
+			id := bt.attempt
+			go c.btIssue(p, f[1], "connect", id, false)
+			go c.btWatch(p, f[1], btNameOf(f[1]), "connect", id)
 		case "0":
-			bt.pending, bt.msg = "", "Pairing didn't work. Put the device in pairing mode and tap it again."
+			if bt.how == "bond" {
+				bt.attempt++
+				bt.pending, bt.how = "", ""
+				bt.msg = "Pairing didn't work. Put the device in pairing mode and tap it again."
+			}
 		}
 	case "a2dp":
 		if len(f) < 3 {
 			return
 		}
 		switch f[2] {
+		case "1":
+			if f[1] == bt.pending {
+				bt.msg = "Connecting to " + btLabel(btNameOf(f[1]), f[1]) + "…"
+			}
 		case "2":
-			bt.conn, bt.pending, bt.msg, bt.speaker = f[1], "", "Connected. Sound of films on the video chip goes to it.", false
+			bt.conn, bt.pending, bt.how, bt.msg, bt.speaker = f[1], "", "", "Connected. Sound of films on the video chip goes to it.", false
 			if !btIsKnown(f[1]) {
 				name := ""
 				for _, d := range bt.devs {
@@ -486,11 +624,34 @@ func (c *console) btEvent(p *btProc, line string) {
 				p.send("route " + f[1])
 			}
 		case "0":
+			// Disconnected is also the state a connect starts from. Clearing pending here
+			// used to abort a reconnect that was still in progress (and the next tap bonded,
+			// which needs pairing mode).
 			if bt.conn == f[1] {
-				p.send("unroute " + f[1]) // the sound back on the speaker
-			}
-			if bt.conn == f[1] || bt.pending == f[1] {
-				bt.conn, bt.pending, bt.msg = "", "", "Disconnected."
+				mac := f[1]
+				p.send("unroute " + mac)
+				bt.conn = ""
+				if bt.pending != mac {
+					name := btNameOf(mac)
+					if bt.noauto[mac] {
+						bt.msg = "Disconnected."
+					} else {
+						bt.msg = "Disconnected. Trying again shortly…"
+						go func() {
+							time.Sleep(btDropRetry)
+							bt.Lock()
+							armed := false
+							if bt.p == p && bt.on && bt.conn == "" && bt.pending == "" && !bt.noauto[mac] {
+								c.btArm(p, mac, name, "connect")
+								armed = true
+							}
+							bt.Unlock()
+							if armed {
+								c.btRedrawSoon()
+							}
+						}()
+					}
+				}
 			}
 		}
 	}
@@ -529,10 +690,11 @@ func (c *console) btTap(id string) bool {
 	case strings.HasPrefix(id, "bt:dev:"):
 		i, _ := strconv.Atoi(strings.TrimPrefix(id, "bt:dev:"))
 		rows, _ := btRows(v)
-		if i < 0 || i >= len(rows) || v.pending != "" {
+		if i < 0 || i >= len(rows) {
 			break
 		}
 		mac := rows[i].mac
+		name := rows[i].name
 		bt.Lock()
 		p := bt.p
 		if p == nil {
@@ -543,32 +705,23 @@ func (c *console) btTap(id string) bool {
 			bt.noauto = map[string]bool{}
 		}
 		if bt.conn == mac {
+			// Leave it paired. The next tap connects; Forget is the only full unpair.
 			bt.noauto[mac] = true
-			bt.msg = "Disconnecting…"
+			bt.attempt++
+			bt.pending, bt.how, bt.conn = "", "", ""
+			bt.msg = "Disconnected. Tap it to connect again."
+			p.send("unroute " + mac)
 			p.send("disconnect " + mac)
 			bt.Unlock()
 			break
 		}
 		delete(bt.noauto, mac)
-		bt.pending, bt.msg = mac, "Pairing… (the device must be in pairing mode)"
-		p.send("stop")
-		p.send("bond " + mac)
+		how := "bond"
+		if btIsKnown(mac) {
+			how = "connect"
+		}
+		c.btArm(p, mac, name, how)
 		bt.Unlock()
-		go func() { // already paired earlier: no bond event comes, so connect after a moment
-			time.Sleep(10 * time.Second)
-			bt.Lock()
-			if bt.pending == mac && bt.conn == "" && bt.p == p {
-				p.send("connect " + mac)
-			}
-			bt.Unlock()
-			time.Sleep(20 * time.Second)
-			bt.Lock()
-			if bt.pending == mac && bt.conn == "" {
-				bt.pending, bt.msg = "", "It didn't connect. Put the device in pairing mode and tap it again."
-			}
-			bt.Unlock()
-			c.btRedrawSoon()
-		}()
 	default:
 		return false
 	}
@@ -609,21 +762,33 @@ func (c *console) btPane(p *page, x, y, pw int) int {
 		switch {
 		case d.mac == v.conn:
 			state = "Connected"
+		case d.mac == v.pending && v.how == "bond":
+			state = "Pairing…"
 		case d.mac == v.pending:
 			state = "Connecting…"
+		case i < nKnown && v.noauto[d.mac]:
+			state = "Tap to connect"
 		case i < nKnown && near:
 			state = "Nearby"
 		case i < nKnown:
 			state = "Not in range"
 		}
 		if i < nKnown { // a known device can be forgotten (then paired again from scratch)
-			fr := image.Rect(r.Max.X-170, r.Min.Y, r.Max.X, r.Max.Y)
+			fr := image.Rect(r.Max.X-btForgetW, r.Min.Y, r.Max.X, r.Max.Y)
 			apTextRight(img, f.body, fr.Max.X-30, r.Min.Y+56, apRed, "Forget")
 			btn("bt:forget:"+strconv.Itoa(i), fr)
 			r.Max.X = fr.Min.X
 		}
-		apText(img, f.body, r.Min.X+30, r.Min.Y+56, apLabel, clip(f.body, name, pw-520))
-		apTextRight(img, f.body, r.Max.X-20, r.Min.Y+56, apSecondary, state)
+		nameY := r.Min.Y + 56
+		if state != "" {
+			nameY = r.Min.Y + 40
+			col := apSecondary
+			if state == "Connecting…" || state == "Pairing…" {
+				col = apBlue
+			}
+			apText(img, f.caption, r.Min.X+30, r.Min.Y+74, col, state)
+		}
+		apText(img, f.body, r.Min.X+30, nameY, apLabel, clip(f.body, name, btNameBudget(r.Dx())))
 		btn("bt:dev:"+strconv.Itoa(i), r)
 	}
 	inList := func(mac string) bool {
