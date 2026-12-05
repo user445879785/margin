@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Bluetooth: what Android logged when the earbuds were routed
+```send
+chroot /proc/1/root /system/bin/logcat -d -v time 2>&1 | grep -E "^12-05 15:(2[89]|3[0-4])" | grep -viE "hwcomposer|sprite|power manager" | grep -iE "audio|a2dp|policy|bluetooth|bt|route|media" | head -60
+```
+
 ## Bluetooth: where does the sound go (return, then play a video within 40 s)
 ```send
 sleep 40; chroot /proc/1/root /system/bin/dumpsys media.audio_policy 2>&1 | grep -iE "a2dp|output|device|Strategy" | head -40; chroot /proc/1/root /system/bin/logcat -d -v time 2>&1 | grep -iE "a2dp|AudioPolicy|AudioFlinger|bluetooth" | tail -25
