@@ -64,3 +64,20 @@ func TestVideoMoreSheet(t *testing.T) {
 		t.Fatalf("query %q", q)
 	}
 }
+
+// A subtitle over a bright picture, saved with MARGIN_SHOTS=<dir>.
+func TestVideoSubtitleShot(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	v := gestPlayer(t, c)
+	for i := range v.frame {
+		v.frame[i] = byte(150 + (i/4%1920)/20)
+	}
+	v.cues = []subCue{{start: 0, end: 100, text: "So what would you do if you had a million dollars\ntomorrow morning?"}}
+	v.pos = 5
+	c.videoCompose()
+	if out := os.Getenv("MARGIN_SHOTS"); out != "" {
+		screenPNG(t, c.s, filepath.Join(out, "player-subtitle.png"))
+	}
+}

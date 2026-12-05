@@ -258,7 +258,10 @@ func ytdlpArgs() []string {
 	// without it (--no-cache-dir until 2026-12-05) every video fetched and solved them again,
 	// ~30 s on the Atom before a video started (user's photo: "Asking YouTube… 0:36").
 	args := []string{ytdlpPath, "--no-warnings", "--ignore-config", "--cache-dir", "/var/cache/margin-yt-dlp", "--socket-timeout", "20"}
-	if proxyAddr != "" {
+	// Through Margin's proxy only when the PC gives the internet: over Wi-Fi yt-dlp goes
+	// straight (bridge 0023, 2026-12-05: through the proxy YouTube answered captions with 429
+	// "Too Many Requests", straight they came in seconds; the proxy was also slower).
+	if proxyAddr != "" && pcTunnelUp() {
 		args = append(args, "--proxy", "http://"+proxyAddr)
 	}
 	// Node.js (installed for Claude Code) solves YouTube's puzzle much faster than QuickJS

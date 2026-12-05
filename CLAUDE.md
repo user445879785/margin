@@ -1493,6 +1493,21 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       left out), cards slide sideways with the finger (touch kind "more"), tap plays; play buttons and
       timeline hidden while it's open. Tests: video_controls_shot_test.go (MARGIN_SHOTS saves PNGs;
       rotate +90 to see landscape). **Not verified on the tablet.**
+- [x] **YouTube stopping after minutes, captions, subtitle look (2026-12-05, bridge 0022-0023).**
+      Stopping: init.log showed "relay piece ... lookup rrN---sn-....googlevideo.com: i/o timeout",
+      then the sound conversion ended early and the player reloaded. Memory was not it (condor-init
+      RSS 465 MB, no OOM). Causes: the resolver's Dial always tried the router's DNS first (UDP
+      dials never fail, so Go's retries never reached 1.1.1.1/8.8.8.8), no DNS cache (a lookup per
+      10 MB piece), and the relay gave up on the first failed piece. Fixes (proxy.go,
+      playbox_torrent.go): the resolver turns to the next server on every dial; dialContext caches
+      answers 10 min and keeps an old one when a lookup fails; a failed piece is tried again
+      (1, 2, 4, 8, 16 s) before giving up. Captions: timedtext answered 429 to Margin's fetch and to
+      yt-dlp through the proxy; yt-dlp straight over Wi-Fi got them in seconds. Now yt-dlp goes
+      through the proxy only when the PC gives the internet, captions are fetched straight with a
+      browser's name, and on refusal yt-dlp downloads that caption (youtube_subs.go, ~45 s).
+      Subtitles: Inter SemiBold 46 px, white with a soft shadow (no heavy black outline), 3 lines
+      at most, just above the time pill when controls show. Tests: relay_retry_test.go,
+      TestVideoSubtitleShot. **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

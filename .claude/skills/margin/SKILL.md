@@ -197,6 +197,13 @@ slow came from breaking one of these rules. Measure on the PC (`go test -bench`,
     (`c.frames`) and tests run with `animScale = 0`.
 
 ## 6b. Lessons from the tablet (keep adding)
+- DNS on the tablet: Go's resolver retries by dialing again, and a UDP dial never fails, so a
+  resolver Dial that always tries the same server first never fails over. Margin's turns to the
+  next server on every dial, and dialContext (proxy.go) caches answers 10 min and keeps an old one
+  when a lookup fails. Anything long-running that fetches over and over (relay pieces) must try
+  again before giving up (bridge 0022: YouTube stopped after minutes on "lookup ... i/o timeout").
+- Through Margin's own proxy (127.0.0.1:3128) YouTube answers captions with 429; straight over
+  Wi-Fi they come. yt-dlp uses the proxy only when the PC gives the internet.
 - **Android's services wait for system_server's "permission" service**, which never runs under
   Margin: anything going through mediaserver/AudioFlinger/AudioPolicy (volume, A2DP route,
   http playback) hangs for ever even as root. Our helpers register a yes-saying "permission"

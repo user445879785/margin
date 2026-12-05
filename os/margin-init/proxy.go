@@ -13,6 +13,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -31,13 +32,21 @@ func nameservers() []string {
 	return append(ns, "1.1.1.1:53", "8.8.8.8:53")
 }
 
+// nsTurn moves each new DNS connection on to the next server: Go's resolver retries a lookup
+// by dialing again, and UDP "dials" never fail, so without turning every retry went to the
+// same (silent) server and lookups timed out for good (bridge 0022, 2026-12-05: YouTube
+// stopped after a few minutes on "lookup ...googlevideo.com: i/o timeout").
+var nsTurn atomic.Uint32
+
 var resolver = &net.Resolver{
 	PreferGo: true,
 	Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var d net.Dialer
 		var last error
-		for _, ns := range nameservers() {
-			c, err := d.DialContext(ctx, network, ns)
+		ns := nameservers()
+		first := int(nsTurn.Add(1))
+		for i := range ns {
+			c, err := d.DialContext(ctx, network, ns[(first+i)%len(ns)])
 			if err == nil {
 				return c, nil
 			}
@@ -47,9 +56,91 @@ var resolver = &net.Resolver{
 	},
 }
 
+// dnsCache keeps each name's addresses: a long film asks googlevideo for a new piece every
+// 10 MB, and one slow DNS answer used to end it. Kept 10 minutes, and kept past that when a
+// new lookup fails.
+var dnsCache = struct {
+	sync.Mutex
+	m map[string]dnsEntry
+}{m: map[string]dnsEntry{}}
+
+type dnsEntry struct {
+	ips []string
+	at  time.Time
+}
+
+// lookupHost resolves host through the cache.
+func lookupHost(ctx context.Context, host string) ([]string, error) {
+	if net.ParseIP(host) != nil {
+		return []string{host}, nil
+	}
+	dnsCache.Lock()
+	e, ok := dnsCache.m[host]
+	dnsCache.Unlock()
+	if ok && time.Since(e.at) < 10*time.Minute {
+		return e.ips, nil
+	}
+	var ips []string
+	var err error
+	for try := 0; try < 3; try++ {
+		lctx, cancel := context.WithTimeout(ctx, 6*time.Second)
+		ips, err = resolver.LookupHost(lctx, host)
+		cancel()
+		if err == nil && len(ips) > 0 || ctx.Err() != nil {
+			break
+		}
+	}
+	if err != nil || len(ips) == 0 {
+		if ok {
+			return e.ips, nil // an old answer beats none
+		}
+		if err == nil {
+			err = fmt.Errorf("no address for %s", host)
+		}
+		return nil, err
+	}
+	dnsCache.Lock()
+	if len(dnsCache.m) > 500 {
+		dnsCache.m = map[string]dnsEntry{}
+	}
+	dnsCache.m[host] = dnsEntry{ips, time.Now()}
+	dnsCache.Unlock()
+	return ips, nil
+}
+
 var dialer = &net.Dialer{Timeout: 15 * time.Second, Resolver: resolver}
 
-func directDial(addr string) (net.Conn, error) { return dialer.Dial("tcp", addr) }
+// dialContext dials through the DNS cache, trying each address in turn.
+func dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return dialer.DialContext(ctx, network, addr)
+	}
+	ips, err := lookupHost(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+	var last error
+	for _, ip := range ips {
+		if network == "tcp4" && strings.Contains(ip, ":") {
+			continue
+		}
+		c, err := dialer.DialContext(ctx, network, net.JoinHostPort(ip, port))
+		if err == nil {
+			return c, nil
+		}
+		last = err
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	if last == nil {
+		last = fmt.Errorf("no address for %s", host)
+	}
+	return nil, last
+}
+
+func directDial(addr string) (net.Conn, error) { return dialContext(context.Background(), "tcp", addr) }
 
 // proxyRoots are the certificates the proxy trusts when it fetches an https:// URL itself
 // (busybox wget asks for those with a plain GET, not CONNECT). margin-init runs in
@@ -61,7 +152,7 @@ var directTransport = sync.OnceValue(func() *http.Transport {
 		Proxy:                 nil,
 		DisableCompression:    true,
 		ResponseHeaderTimeout: 60 * time.Second,
-		DialContext:           dialer.DialContext,
+		DialContext:           dialContext,
 		TLSClientConfig:       &tls.Config{RootCAs: proxyRoots()},
 		TLSHandshakeTimeout:   20 * time.Second,
 	}

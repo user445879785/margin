@@ -880,6 +880,9 @@ func serveRelay(w http.ResponseWriter, r *http.Request) {
 // relayChunk is the piece a chunked relay asks for at a time.
 var relayChunk int64 = 10 << 20
 
+// relayPieceWait is the longest wait between tries of a piece (1, 2, 4, 8, 16 s: ~30 s in all).
+var relayPieceWait = 16 * time.Second
+
 // relayChunked answers a range (or the whole file) by asking the source for it piece by piece,
 // as one answer to the player.
 func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*http.Response, error)) {
@@ -964,9 +967,23 @@ func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*htt
 		if pos > end {
 			return
 		}
-		if resp, _, err = piece(pos); err != nil {
-			log.Printf("playbox: relay piece at %d MB: %v", pos>>20, err)
-			return
+		// A piece that can't be had (a DNS hiccup, a dropped connection) is asked for again,
+		// waiting longer each time, before the film is given up on: the player has seconds
+		// of picture queued, and giving up made it reload from scratch.
+		for wait := time.Second; ; wait *= 2 {
+			if resp, _, err = piece(pos); err == nil {
+				break
+			}
+			if r.Context().Err() != nil || wait > relayPieceWait {
+				log.Printf("playbox: relay piece at %d MB: %v (gave up)", pos>>20, err)
+				return
+			}
+			log.Printf("playbox: relay piece at %d MB: %v; again in %v", pos>>20, err, wait)
+			select {
+			case <-time.After(wait):
+			case <-r.Context().Done():
+				return
+			}
 		}
 	}
 }
@@ -984,7 +1001,7 @@ var relayClient = func() *http.Client {
 
 var relayDirectClient = sync.OnceValue(func() *http.Client {
 	return &http.Client{Transport: &http.Transport{
-		DialContext:           dialer.DialContext,
+		DialContext:           dialContext,
 		TLSClientConfig:       &tls.Config{RootCAs: alpineRoots()},
 		TLSHandshakeTimeout:   20 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,

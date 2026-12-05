@@ -151,16 +151,25 @@ func gunzip(b []byte) ([]byte, error) {
 
 // loadSubtitles fetches and reads a subtitle file.
 func loadSubtitles(s addonSubtitle) ([]subCue, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-	defer cancel()
-	resp, err := webGetCtx(ctx, s.URL)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return nil, err
+	var b []byte
+	if isYtCaption(s.URL) {
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var err error
+		if b, err = ytCaptionBytes(ctx, s); err != nil {
+			return nil, err
+		}
+	} else {
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		resp, err := webGetCtx(ctx, s.URL)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if b, err = io.ReadAll(io.LimitReader(resp.Body, 8<<20)); err != nil {
+			return nil, err
+		}
 	}
 	if bytes.HasPrefix(b, []byte{0x1f, 0x8b}) { // gzipped (some add-ons serve .srt.gz)
 		if u, err := gunzip(b); err == nil {
