@@ -1528,6 +1528,22 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       alsa_arecord died with "Illegal instruction" when chrooted. Voice search is NOT built: it
       needs capture through Android's AudioRecord (a helper like marginplay) plus a speech
       recognizer (none on the tablet). **Not verified on the tablet.**
+- [x] **YouTube opens faster: warm yt-dlp + kept player (2026-12-05, ytzyg.py, ytzyg_linux.go; user:
+      "opening a YouTube video takes 40-50 s, fix").** Bridge 0026 (idle tablet): a full `-J` run took
+      18-23 s: ~5 s Python importing yt-dlp out of its zip (a zip keeps no .pyc: compiled every run),
+      ~2 s webpage, ~1 s API + player, **~9 s Node solving the puzzle** (it parses the whole ~2.5 MB
+      player each video), ~1 s m3u8. Fixes: (1) ytzyg.py, a warm yt-dlp: unpacked once into Alpine
+      /usr/local/lib/margin-ytdlp/<size-mtime> (keeps its .pyc), imports yt-dlp once and forks a ready
+      child per run; Margin sends the arguments + its stdout/stderr pipes over /run/margin-ytd.sock
+      (SCM_RIGHTS), the exit code comes back; hanging up kills the run (its own session). runYtdlp
+      tries it first, else runs yt-dlp as before; started when the YouTube tab shows (ytzygWarm),
+      restarted when yt-dlp is updated. (2) In it, yt-dlp's preprocessed-player cache is switched on
+      (EJSBaseJCP._ENABLE_PREPROCESSED_PLAYER_CACHE, off upstream because the files are big and never
+      rotated): Node gets the player already taken apart; ytzygPrune keeps the newest 3 (≤ 14 days) in
+      /var/cache/margin-yt-dlp/challenge-solver. init.log: "warm yt-dlp ready in N s", "player cache
+      on". Test: ytzyg_linux_test.go (fake yt-dlp zip; runs, failures, 4 at once, cancel). Checked
+      against the real yt-dlp 2026.11.23 here (--version through the socket; the cache switch exists).
+      **Not yet timed on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
