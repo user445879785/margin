@@ -23,11 +23,13 @@ import (
 // (frameJob), and only the rows that change: the timeline band with its preview, or the bar.
 
 const (
-	prevW   = 320 // the preview picture, landscape pixels
-	barW    = 84  // the brightness/volume bar
-	barH    = 440
-	menuW   = 1040
-	menuRow = 92
+	prevW     = 320 // the preview picture, landscape pixels
+	barW      = 150 // the brightness/volume bar's part: a thin line, its % above, its icon below
+	barLine   = 360 // the line's length
+	barH      = 70 + barLine + 90
+	barPoints = 200 // points a whole screen's height of sliding moves (half a screen = 0..100)
+	menuW     = 1040
+	menuRow   = 92
 )
 
 // videoPreview keeps the timeline's preview pictures, one per stretch of the film.
@@ -144,10 +146,44 @@ func (c *console) videoGestureFrame(kind string) {
 	switch kind {
 	case "scrub": // the bottom bar and the preview over it
 		y0 = H - 200 - 320 - 140
-	case "bar":
-		y0, y1 = (H-barH)/2-130, (H+barH)/2+130
+	case "bar": // only the bar's own rows
+		y0, y1 = (H-barH)/2, (H+barH)/2
 	}
 	c.videoRecompose(y0, y1, parts)
+}
+
+// videoBarApply sets what the bar shows: the backlight or the sound's volume. Caller holds
+// drawMu.
+func (c *console) videoBarApply() {
+	v := c.vid
+	if v == nil {
+		return
+	}
+	switch v.bar {
+	case "bright":
+		if v.barVal != c.cfg.Brightness {
+			c.cfg.Brightness = v.barVal
+			setBacklightQuiet(v.barVal)
+		}
+	case "volume":
+		cfg := pbSettingsNow()
+		if v.barVal != cfg.Volume {
+			cfg.Volume = v.barVal
+			if v.run != nil {
+				v.run.volume.Store(int32(v.barVal))
+			}
+			if v.hw != nil {
+				v.hw.send("vol %d", min(v.barVal, 100)*10)
+			}
+		}
+	}
+}
+
+// videoBarFrame: once a frame while a finger slides brightness or volume, the latest value is
+// set and the bar's rows drawn. Caller holds drawMu.
+func (c *console) videoBarFrame() {
+	c.videoBarApply()
+	c.videoGestureFrame("bar")
 }
 
 // videoGestureKey: what the parts below show, for the overlay's key. Caller holds drawMu.
@@ -176,32 +212,37 @@ func (c *console) videoGestureParts() []*ovPart {
 	var parts []*ovPart
 	if v.bar != "" && (time.Now().Before(v.barUntil) || v.touch.down) {
 		parts = append(parts, c.ovKeep("bar", fmt.Sprint(v.bar, v.barVal), func(func(string, image.Rectangle)) *ovPart {
-			// Like iOS: a frosted capsule filling from the bottom, its icon under it.
+			// A thin line like YouTube's or MX Player's (2026-12-05, user: the capsule was too
+			// thick; show the number): the % over it, the icon under it.
 			x := 150
 			if v.bar == "volume" {
 				x = W - 150 - barW
 			}
-			p := newOvPart(barW, barH+120, x, (H-barH)/2-60)
-			ovRound(p.img, image.Rect(0, 0, barW, barH), barW/2, color.RGBA{0, 0, 0, 120})
+			p := newOvPart(barW, barH, x, (H-barH)/2)
 			full := 100
 			if v.bar == "volume" {
 				full = 150
 			}
-			fill := barH * min(v.barVal, full) / full
-			if fill > 0 {
-				top := barH - max(fill, barW)
-				ovRound(p.img, image.Rect(0, top, barW, barH), barW/2, color.RGBA{255, 255, 255, 235})
+			label := strconv.Itoa(v.barVal) + "%"
+			lw := ui.TextWidth(f.headline, label) + 36
+			ovRound(p.img, image.Rect((barW-lw)/2, 0, (barW+lw)/2, 56), 28, color.RGBA{0, 0, 0, 140})
+			ovTextCenter(p.img, f.headline, barW/2, 28, label)
+			cx, top, bot := float64(barW)/2, 70.0+4, 70.0+barLine-4
+			ovCapsule(p.img, cx, top, cx, bot, 12, color.RGBA{0, 0, 0, 110}) // a dark edge: reads over white
+			ovCapsule(p.img, cx, top, cx, bot, 6, color.RGBA{110, 110, 110, 180})
+			if fill := float64(min(v.barVal, full)) / float64(full); fill > 0 {
+				ovCapsule(p.img, cx, bot-(bot-top)*fill, cx, bot, 6, color.RGBA{255, 255, 255, 255})
 			}
-			if v.bar == "volume" { // a line where 100% is: above it the sound is made louder
-				y := barH - barH*100/150
-				ui.Fill(p.img, image.Rect(14, y-2, barW-14, y+2), color.RGBA{120, 120, 120, 200})
+			if v.bar == "volume" { // a tick where 100% is: above it the sound is made louder
+				y := int(bot - (bot-top)*100/150)
+				ui.Fill(p.img, image.Rect(barW/2-14, y-1, barW/2+14, y+2), color.RGBA{255, 255, 255, 200})
 			}
 			icon := "☀"
 			if v.bar == "volume" {
 				icon = "♪"
 			}
-			ovCircle(p.img, barW/2, barH+60, 42, ovGlass)
-			ovTextCenter(p.img, f.headline, barW/2, barH+60, icon)
+			ovCircle(p.img, barW/2, 70+barLine+45, 34, color.RGBA{0, 0, 0, 120})
+			ovTextCenter(p.img, f.headline, barW/2, 70+barLine+45, icon)
 			return p.seal()
 		}))
 	}
@@ -356,8 +397,7 @@ func (c *console) videoMenuTap(id string) bool {
 	case "v:m:quality":
 		v.menuOpen, v.qualityOpen = false, true
 	case "v:m:cc":
-		c.videoTap("v:cc")
-		v.menuOpen = true
+		v.menuOpen, v.ccOpen = false, true
 	case "v:m:speed":
 		c.videoTap("v:speed")
 		if c.vid == v {
@@ -388,4 +428,62 @@ func (c *console) videoMenuTap(id string) bool {
 		c.videoRedraw()
 	}
 	return true
+}
+
+// qualityBadge: "HD" for 720p and up (4K for 2160p), else "SD", for the quality icon.
+func qualityBadge(q string) string {
+	h := 0
+	for _, f := range strings.FieldsFunc(strings.ToLower(q), func(r rune) bool { return r < '0' || r > '9' }) {
+		if n, err := strconv.Atoi(f); err == nil && n > h {
+			h = n
+		}
+	}
+	switch {
+	case h >= 2160 || strings.Contains(strings.ToLower(q), "4k"):
+		return "4K"
+	case h >= 720:
+		return "HD"
+	}
+	return "SD"
+}
+
+// videoCCParts draws the subtitles list under the CC icon: Off, then each language. Caller holds
+// drawMu.
+func (c *console) videoCCParts() []*ovPart {
+	v := c.vid
+	if v == nil || !v.ccOpen {
+		return nil
+	}
+	f := apple()
+	W := c.s.fbW
+	langs := append([]string{""}, v.subLangs...)
+	if len(langs) > 8 {
+		langs = langs[:8]
+	}
+	const rowH, pad, pw = 96, 24, 560
+	ph := pad*2 + 70 + rowH*len(langs)
+	x0, y0 := W-40-pw, 150
+	return []*ovPart{c.ovKeep("cclist", fmt.Sprint(v.subLang, langs), func(add func(string, image.Rectangle)) *ovPart {
+		p := newOvPart(pw, ph, x0, y0)
+		ovRound(p.img, p.img.Rect, 36, ovGlass)
+		ovRound(p.img, p.img.Rect, 36, ovGlass)
+		ovText(p.img, f.headline, pad+20, pad+50, "Subtitles", false)
+		for i, l := range langs {
+			ry := pad + 70 + rowH*i
+			r := image.Rect(pad, ry, pw-pad, ry+rowH-8)
+			name := "Off"
+			if l != "" {
+				name = langName(l)
+			}
+			if l == v.subLang {
+				ovRound(p.img, r, 28, ovGlass)
+				cx, cy := r.Max.X-50, r.Min.Y+rowH/2-4
+				line(p.img, cx-16, cy, cx-5, cy+12, 5, ovWhite)
+				line(p.img, cx-5, cy+12, cx+16, cy-12, 5, ovWhite)
+			}
+			ovText(p.img, f.headline, r.Min.X+28, r.Min.Y+58, clip(f.headline, name, pw-160), false)
+			add("v:c:"+strconv.Itoa(i), r.Add(image.Pt(x0, y0)))
+		}
+		return p.seal()
+	})}
 }

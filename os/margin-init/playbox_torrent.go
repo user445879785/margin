@@ -971,7 +971,24 @@ func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*htt
 }
 
 // relayClient is the client the relay uses; tests replace it.
-var relayClient = streamClient
+// relayClient fetches a direct source for the relay: straight over Wi-Fi when no PC gives the
+// internet (bridge order 0009, 2026-12-05: a YouTube stream came at 0.10 MB/s through the
+// proxy, 3.33 MB/s straight), else through the proxy (to the PC).
+var relayClient = func() *http.Client {
+	if proxyAddr != "" && pcTunnelUp() {
+		return streamClient()
+	}
+	return relayDirectClient()
+}
+
+var relayDirectClient = sync.OnceValue(func() *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		DialContext:           dialer.DialContext,
+		TLSClientConfig:       &tls.Config{RootCAs: alpineRoots()},
+		TLSHandshakeTimeout:   20 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
+	}}
+})
 
 // localRoots are the folders the media server may serve films from.
 var localRoots = []string{"/data/media/", "/storage/", "/mnt/", playboxDir + "/"}

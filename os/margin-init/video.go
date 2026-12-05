@@ -67,6 +67,7 @@ type videoReq struct {
 	noHW      bool                   // the player's settings asked for the processor (not the video chip)
 	ytHeight  int                    // YouTube: the height playing
 	ytHeights []int                  // YouTube: the heights it has, best first
+	upgrade   func() (int, []int)    // YouTube started on the quick 360p: waits for every height, gives the one to change to (0: stay) and the list
 	speed     float64                // the speed to start at (0 = 1x)
 	onSpeed   func(float64)          // keeps a speed chosen (per channel)
 	chapters  []ytChapter            // marks on the timeline
@@ -125,6 +126,7 @@ type videoPlayer struct {
 	buttons               []button           // landscape coordinates
 	ovKept                map[string]*ovKept // overlay parts as last drawn (ovKeep)
 	qualityOpen           bool               // the quality list is open (video_quality.go)
+	ccOpen                bool               // the subtitles list is open (video_gestures.go)
 	qualityList           []*addonStream     // its rows, as drawn
 	ytQualities           []int              // its rows for a YouTube video (heights), as drawn
 	subLangs              []string
@@ -1136,6 +1138,23 @@ func (c *console) videoPrepare(v *videoPlayer) {
 		}
 		v.req.direct, v.req.audioURL, v.req.ua, v.req.lower = r.direct, r.audioURL, r.ua, r.lower
 		v.req.ytHeight, v.req.ytHeights = r.ytHeight, r.ytHeights
+		if up := r.upgrade; up != nil {
+			go func() { // the other heights arrive while it plays (youtube.go: ytPrepare)
+				h, hs := up()
+				drawMu.Lock()
+				defer drawMu.Unlock()
+				if c.vid != v || v.req.ytWant > 0 || len(hs) == 0 {
+					return
+				}
+				v.req.ytHeights = hs
+				if h > v.req.ytHeight && v.state != "ended" && v.state != "failed" {
+					log.Printf("youtube: changing to %dp now that every height is known", h)
+					c.ytSwitchQuality(h)
+					return
+				}
+				c.videoRedraw()
+			}()
+		}
 		if len(r.chapters) > 0 {
 			v.req.chapters = r.chapters
 		}
@@ -1628,7 +1647,7 @@ func (c *console) videoTicker(v *videoPlayer) {
 				// The next frame at the panel's next refresh; a slow frame leaves the touches
 				// as much time again before the next.
 				wait, vsync = max(time.Since(t0)-8*time.Millisecond, 0), true
-			case v.controls && v.state == "playing" && time.Now().After(v.ctlUntil) && !v.touch.down && !v.menuOpen && !v.qualityOpen:
+			case v.controls && v.state == "playing" && time.Now().After(v.ctlUntil) && !v.touch.down && !v.menuOpen && !v.qualityOpen && !v.ccOpen:
 				v.controls = false
 				c.videoRedraw()
 			case v.hud != "" && time.Now().After(v.hudUntil):
@@ -1853,12 +1872,27 @@ func (c *console) videoTap(id string) {
 		c.videoRedraw()
 		return
 	}
+	if i, ok := strings.CutPrefix(id, "v:c:"); ok {
+		v.ccOpen = false
+		langs := append([]string{""}, v.subLangs...)
+		if k, err := strconv.Atoi(i); err == nil && k >= 0 && k < len(langs) && langs[k] != v.subLang {
+			c.videoSetSubs(langs[k])
+			if langs[k] == "" {
+				c.toastVideo("Subtitles off")
+			} else {
+				c.toastVideo("Subtitles: " + langName(langs[k]))
+			}
+		}
+		c.videoRedraw()
+		return
+	}
 	if c.videoMenuTap(id) {
 		return
 	}
 	switch id {
 	case "v:quality":
 		v.qualityOpen = !v.qualityOpen
+		v.ccOpen, v.menuOpen = false, false
 	case "v:close":
 		c.closeVideo()
 		return
@@ -1868,20 +1902,9 @@ func (c *console) videoTap(id string) {
 		c.videoSeek(v.pos - 10)
 	case "v:fwd":
 		c.videoSeek(v.pos + 10)
-	case "v:cc":
-		langs := append([]string{""}, v.subLangs...)
-		next := 0
-		for i, l := range langs {
-			if l == v.subLang {
-				next = (i + 1) % len(langs)
-			}
-		}
-		c.videoSetSubs(langs[next])
-		if langs[next] == "" {
-			c.toastVideo("Subtitles off")
-		} else {
-			c.toastVideo("Subtitles: " + langName(langs[next]))
-		}
+	case "v:cc": // the CC icon: a short list, Off and the languages (videoCCParts)
+		v.ccOpen = !v.ccOpen
+		v.qualityOpen, v.menuOpen = false, false
 	case "v:speed":
 		next := 0
 		for i, s := range videoSpeeds {
@@ -1952,7 +1975,7 @@ func (c *console) videoTouch(p TouchPoint) {
 	case p.Down:
 		*t = videoTouch{down: true, x0: x, y0: y, x: x, y: y, slot: p.Slot, lastTapAt: t.lastTapAt, lastTapX: t.lastTapX}
 		t.startBrightness, t.startVolume = c.cfg.Brightness, pbSettingsNow().Volume
-		if v.controls && !v.menuOpen && !v.qualityOpen && v.probe != nil && v.probe.duration > 0 {
+		if v.controls && !v.menuOpen && !v.qualityOpen && !v.ccOpen && v.probe != nil && v.probe.duration > 0 {
 			// The whole timeline band answers (the line itself is thin), from the first touch.
 			if tr := c.videoTrack(); (image.Point{x, y}).In(image.Rect(tr.Min.X-60, tr.Min.Y-70, tr.Max.X+60, H)) {
 				t.kind, t.scrubbing = "scrub", true
@@ -1977,7 +2000,7 @@ func (c *console) videoTouch(p TouchPoint) {
 		}
 		if !t.moved {
 			t.moved = true
-			if t.kind == "" && !pbSettingsNow().NoGestures && !v.menuOpen && !v.qualityOpen && abs(dy) > abs(dx) {
+			if t.kind == "" && !pbSettingsNow().NoGestures && !v.menuOpen && !v.qualityOpen && !v.ccOpen && abs(dy) > abs(dx) {
 				if t.x0 < W/2 {
 					t.kind = "bright"
 				} else {
@@ -1987,31 +2010,18 @@ func (c *console) videoTouch(p TouchPoint) {
 			// Count from where the slop ended: no jump when the bar appears.
 			t.y0, dy = y, 0
 		}
-		// The whole height of the screen is the whole range (2026-12-05, user: the bars moved
-		// much more than the finger): 100 points a screen.
+		// Half the screen's height is the whole brightness range, 100 points (2026-12-05: a whole
+		// screen was too much sliding). The move only records the value; the backlight, the
+		// sound and the bar are set once a frame, from the latest (videoBarFrame).
 		switch t.kind {
 		case "bright":
-			b := min(max(t.startBrightness-dy*100/H, 5), 100)
-			if b != c.cfg.Brightness {
-				c.cfg.Brightness = b
-				setBacklight(b)
-			}
+			b := min(max(t.startBrightness-dy*barPoints/H, 5), 100)
 			v.bar, v.barVal, v.barUntil = "bright", b, time.Now().Add(900*time.Millisecond)
-			c.onFrame(&v.gest, func() { c.videoGestureFrame("bar") })
+			c.onFrame(&v.gest, c.videoBarFrame)
 		case "volume":
-			vol := min(max(t.startVolume-dy*100/H, 0), 150)
-			cfg := pbSettingsNow()
-			if vol != cfg.Volume {
-				cfg.Volume = vol
-				if v.run != nil {
-					v.run.volume.Store(int32(vol))
-				}
-				if v.hw != nil {
-					v.hw.send("vol %d", min(vol, 100)*10)
-				}
-			}
+			vol := min(max(t.startVolume-dy*barPoints/H, 0), 150)
 			v.bar, v.barVal, v.barUntil = "volume", vol, time.Now().Add(900*time.Millisecond)
-			c.onFrame(&v.gest, func() { c.videoGestureFrame("bar") })
+			c.onFrame(&v.gest, c.videoBarFrame)
 		}
 	case p.Up && t.down:
 		t.down = false
@@ -2027,10 +2037,14 @@ func (c *console) videoTouch(p TouchPoint) {
 			c.videoRedraw()
 			return
 		case t.kind == "bright":
+			c.videoBarApply()
 			c.cfg.save()
+			c.videoGestureFrame("bar")
 			return
 		case t.kind == "volume":
+			c.videoBarApply()
 			pbSettingsNow().save()
+			c.videoGestureFrame("bar")
 			return
 		case t.moved:
 			return
@@ -2045,6 +2059,17 @@ func (c *console) videoTouch(p TouchPoint) {
 				}
 			}
 			v.menuOpen = false
+			c.videoRedraw()
+			return
+		}
+		if v.ccOpen {
+			for _, b := range v.buttons {
+				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:c:") || b.id == "v:cc") {
+					c.videoTap(b.id)
+					return
+				}
+			}
+			v.ccOpen = false
 			c.videoRedraw()
 			return
 		}
@@ -2225,6 +2250,41 @@ func (c *console) videoOverlay() []*ovPart {
 				add(id, r.Inset(-10))
 				rx -= w + 20
 			}
+			// iconPill: a badge drawn like the CC sign (a rounded box with letters; filled when
+			// on), with a short label after it when there is one.
+			iconPill := func(id, badge, label string, on bool) {
+				bw := ui.TextWidth(f.callout, badge) + 26
+				w := bw + 60
+				if label != "" {
+					w += ui.TextWidth(f.callout, label) + 14
+				}
+				r := image.Rect(rx-w, 50, rx, 130)
+				ovRound(top.img, r, 40, ovGlass)
+				b := image.Rect(r.Min.X+30, 68, r.Min.X+30+bw, 112)
+				ovRound(top.img, b, 9, ovWhite)
+				ink := color.RGBA{0, 0, 0, 255}
+				if !on {
+					ovRound(top.img, b.Inset(4), 6, color.RGBA{0, 0, 0, 255})
+					ink = ovWhite
+				}
+				m := f.callout.Metrics()
+				ty := (b.Min.Y+b.Max.Y)/2 - (m.Ascent+m.Descent).Ceil()/2 + m.Ascent.Ceil()
+				ui.DrawText(top.img, f.callout, b.Min.X+13, ty, ink, badge)
+				if label != "" {
+					ovText(top.img, f.callout, b.Max.X+14, ty, label, false)
+				}
+				add(id, r.Inset(-10))
+				rx -= w + 20
+			}
+			// Right to left, as the YouTube app: subtitles and quality as icons first, then
+			// settings, speed and the rest (2026-12-05, user: "the cc needs its own icon as
+			// well as video quality"; a tap opens a short list).
+			if !loading && len(v.subLangs) > 0 {
+				iconPill("v:cc", "CC", "", v.subLang != "")
+			}
+			if q := c.videoQualityLabel(); !loading && q != "" {
+				iconPill("v:quality", qualityBadge(q), q, false)
+			}
 			if !loading {
 				pill("v:menu", "⚙")
 			}
@@ -2237,16 +2297,6 @@ func (c *console) videoOverlay() []*ovPart {
 					pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
 				}
 				pill("v:speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×")
-				if len(v.subLangs) > 0 {
-					cc := "CC Off"
-					if v.subLang != "" {
-						cc = "CC " + langName(v.subLang)
-					}
-					pill("v:cc", cc)
-				}
-				if q := c.videoQualityLabel(); q != "" {
-					pill("v:quality", q+" ▾")
-				}
 			}
 			return top.seal()
 		}))
@@ -2384,6 +2434,7 @@ func (c *console) videoOverlay() []*ovPart {
 	if q := c.videoQualityParts(); q != nil {
 		parts = append(parts, q...)
 	}
+	parts = append(parts, c.videoCCParts()...)
 	parts = append(parts, c.videoGestureParts()...)
 	return parts
 }
@@ -2479,7 +2530,7 @@ func (c *console) videoOverlayKey() string {
 	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
 		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, v.pos),
-		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + c.videoGestureKey()
+		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey()
 }
 
 // videoRecompose puts landscape rows y0..y1-1 together again (the frame, black around it, and

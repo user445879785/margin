@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -77,6 +78,22 @@ func openScreen(rot Rotation) (*Screen, error) {
 	s := newScreen(f, fbW, fbH, stride, bpp, bf(32), bf(44), bf(56), rot)
 	log.Printf("screen: logical %dx%d", s.W, s.H)
 	return s, nil
+}
+
+// setBacklightQuiet sets the backlight without a log line and with the maximum read once: for
+// a finger sliding the player's brightness, many times a second (the log line on flash at
+// every step made the slide lag, 2026-12-05).
+var backlightMax = sync.OnceValue(func() int {
+	if b, err := os.ReadFile(backlightDir + "/max_brightness"); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && v > 0 {
+			return v
+		}
+	}
+	return 100
+})
+
+func setBacklightQuiet(percent int) {
+	os.WriteFile(backlightDir+"/brightness", []byte(strconv.Itoa(backlightMax()*percent/100)), 0)
 }
 
 // setBacklight sets the panel backlight to percent of its maximum.
