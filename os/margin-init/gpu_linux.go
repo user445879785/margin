@@ -387,3 +387,28 @@ func (g *sfGPU) close() {
 		g.cmd.Process.Kill()
 	}
 }
+
+// The controls over a film on the video chip, on a layer of the helper's own above the film's
+// (marginsf.cpp commands 11-13; hwvideo.go's hwControls).
+func (g *sfGPU) controls(x, y, w, h int, pix []byte) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.do(append(words32(11, uint32(x), uint32(y), uint32(w), uint32(h)), pix...), 3*time.Second)
+}
+
+func (g *sfGPU) controlsShow(r image.Rectangle) error {
+	if r.Empty() {
+		r = image.Rectangle{}
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.do(words32(12, uint32(r.Min.X), uint32(r.Min.Y), uint32(r.Dx()), uint32(r.Dy())), 2*time.Second)
+}
+
+func (g *sfGPU) controlsOff() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.do(words32(13), 2*time.Second)
+}
+
+var _ hwControls = (*sfGPU)(nil)

@@ -59,17 +59,20 @@ type videoReq struct {
 	src              *addonStream   // a torrent to start (by videoPrepare, off the screen's lock)
 
 	// YouTube and podcasts (youtube.go, podcasts.go):
-	ua       string                 // the User-Agent the web address wants (YouTube's)
-	audioURL string                 // the sound, when it's a stream of its own
-	lower    *ytPick                // a smaller picture to fall back on if this one can't keep up
-	prepare  func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
-	speed    float64                // the speed to start at (0 = 1x)
-	onSpeed  func(float64)          // keeps a speed chosen (per channel)
-	chapters []ytChapter            // marks on the timeline
-	segs     []sbSegment            // sponsor segments skipped (SponsorBlock)
-	segsGet  func() []sbSegment     // asks for them, off the screen's lock
-	onEnd    func()                 // after the end: the next in Up Next
-	onPos    func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
+	ua        string                 // the User-Agent the web address wants (YouTube's)
+	audioURL  string                 // the sound, when it's a stream of its own
+	lower     *ytPick                // a smaller picture to fall back on if this one can't keep up
+	prepare   func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
+	ytWant    int                    // YouTube: the picture height asked for (0: the best that plays smoothly)
+	ytHeight  int                    // YouTube: the height playing
+	ytHeights []int                  // YouTube: the heights it has, best first
+	speed     float64                // the speed to start at (0 = 1x)
+	onSpeed   func(float64)          // keeps a speed chosen (per channel)
+	chapters  []ytChapter            // marks on the timeline
+	segs      []sbSegment            // sponsor segments skipped (SponsorBlock)
+	segsGet   func() []sbSegment     // asks for them, off the screen's lock
+	onEnd     func()                 // after the end: the next in Up Next
+	onPos     func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
 }
 
 type videoProbe struct {
@@ -122,6 +125,7 @@ type videoPlayer struct {
 	ovKept                map[string]*ovKept // overlay parts as last drawn (ovKeep)
 	qualityOpen           bool               // the quality list is open (video_quality.go)
 	qualityList           []*addonStream     // its rows, as drawn
+	ytQualities           []int              // its rows for a YouTube video (heights), as drawn
 	subLangs              []string
 	subLang               string
 	cues                  []subCue
@@ -1124,6 +1128,7 @@ func (c *console) videoPrepare(v *videoPlayer) {
 			return
 		}
 		v.req.direct, v.req.audioURL, v.req.ua, v.req.lower = r.direct, r.audioURL, r.ua, r.lower
+		v.req.ytHeight, v.req.ytHeights = r.ytHeight, r.ytHeights
 		if len(r.chapters) > 0 {
 			v.req.chapters = r.chapters
 		}
@@ -1820,6 +1825,10 @@ func (c *console) videoTap(id string) {
 	v.ctlUntil = time.Now().Add(ctlShowFor)
 	if i, ok := strings.CutPrefix(id, "v:q:"); ok {
 		v.qualityOpen = false
+		if k, err := strconv.Atoi(i); err == nil && k >= 0 && k < len(v.ytQualities) {
+			c.ytSwitchQuality(v.ytQualities[k])
+			return
+		}
 		if k, err := strconv.Atoi(i); err == nil && k >= 0 && k < len(v.qualityList) {
 			c.videoSwitchSource(v.qualityList[k])
 			return

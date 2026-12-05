@@ -64,3 +64,40 @@ func TestVideoQualitySwitch(t *testing.T) {
 		t.Fatal("the list stayed open")
 	}
 }
+
+// A YouTube video's quality pill lists its heights; a row plays that height from where it is.
+func TestYouTubeQualitySwitch(t *testing.T) {
+	c := testConsole(t)
+	fs := []ytFormat{
+		{URL: "a", Protocol: "https", ACodec: "mp4a.40.2", VCodec: "none", ABR: 128},
+		{URL: "v1080", Protocol: "https", VCodec: "avc1.640028", ACodec: "none", Height: 1080},
+		{URL: "v720", Protocol: "https", VCodec: "avc1.4d401f", ACodec: "none", Height: 720},
+		{URL: "v360", Protocol: "https", VCodec: "avc1.42c01e", ACodec: "none", Height: 360},
+		{URL: "v2160", Protocol: "https", VCodec: "vp9", ACodec: "none", Height: 2160},
+	}
+	if hs := ytHeights(fs); len(hs) != 3 || hs[0] != 1080 || hs[2] != 360 {
+		t.Fatalf("heights %v", hs)
+	}
+	var got *videoReq
+	videoOpenHook = func(_ *console, r videoReq) { got = &r }
+	defer func() { videoOpenHook = nil }()
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	c.mode, c.screenOn = modeVideo, true
+	v := &videoPlayer{req: videoReq{title: "A video", prepare: func(*videoReq) error { return nil }, direct: "v720", audioURL: "a",
+		ytHeight: 720, ytHeights: ytHeights(fs)}, state: "playing", speed: 1, scrub: -1, controls: true, frame: hwFrame, pos: 61,
+		probe: &videoProbe{duration: 600}}
+	c.vid = v
+	if c.videoQualityLabel() != "720p" {
+		t.Fatalf("label %q", c.videoQualityLabel())
+	}
+	c.videoTap("v:quality")
+	c.videoOverlay()
+	if len(v.ytQualities) != 3 {
+		t.Fatalf("rows %v", v.ytQualities)
+	}
+	c.videoTap("v:q:0")
+	if got == nil || got.ytWant != 1080 || got.start != 61 || got.direct != "" {
+		t.Fatalf("switch: %+v", got)
+	}
+}

@@ -726,12 +726,17 @@ func ytPrepare(id string) func(*videoReq) error {
 		if chipReady() {
 			maxH, lowH = 1080, 480
 		}
+		if r.ytWant > 0 { // picked in the player (video_quality.go)
+			maxH, lowH = r.ytWant, 0
+		}
 		pick, ok := pickFormats(in.Formats, maxH, false)
 		if !ok {
 			return fmt.Errorf("YouTube offered no picture this tablet can play")
 		}
 		r.direct, r.audioURL, r.ua = pick.video.URL, pick.audio.URL, pick.video.Headers["User-Agent"]
-		if low, ok := pickFormats(in.Formats, lowH, false); ok && low.height < pick.height {
+		r.ytHeight, r.ytHeights = pick.height, ytHeights(in.Formats)
+		r.lower = nil
+		if low, ok := pickFormats(in.Formats, lowH, false); lowH > 0 && ok && low.height < pick.height {
 			r.lower = &low
 		}
 		r.chapters, r.subs = in.Chapters, in.Subs
@@ -920,7 +925,7 @@ func (c *console) ytTap(id string) bool {
 				c.pbRedraw()
 			}
 		})
-		c.toastMsg("Downloading to Movies/YouTube")
+		c.toastMsg("Downloading: see Playbox > Downloads")
 		c.showPage()
 	case strings.HasPrefix(id, "pb:yt:dlstop:"):
 		if g := yt.gets[strings.TrimPrefix(id, "pb:yt:dlstop:")]; g != nil {

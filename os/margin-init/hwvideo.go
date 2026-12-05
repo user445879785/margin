@@ -74,6 +74,8 @@ type hwPlayer struct {
 	wdone   chan struct{}
 	resync  atomic.Bool // controls dropped from the queue: send the whole layer again
 	remux   *hwRemux    // the sound converted (hwremux.go): positions count from base
+	ctl     hwControls  // where the controls are drawn (marginsf's layer); nil: the helper's own
+	ctlErr  bool        // (writeLoop) a call to it failed: said once
 	base    float64
 	gen     int  // under drawMu: bumped by each restart of a converted stream (hwRemuxSeek)
 	leaving bool // under drawMu: being replaced (hwRemuxSeek): its reports are ignored
@@ -133,6 +135,14 @@ func (h *hwPlayer) send(format string, a ...any) error {
 
 // sendUI queues a rectangle of the controls layer.
 func (h *hwPlayer) sendUI(x, y, w, hh, W int, pix []byte) error {
+	if d := h.ctl; d != nil {
+		buf := make([]byte, 0, w*hh*4)
+		for r := y; r < y+hh; r++ {
+			buf = append(buf, pix[(r*W+x)*4:(r*W+x+w)*4]...)
+		}
+		h.queueCtl(func() error { return d.controls(x, y, w, hh, buf) }, false, len(buf))
+		return nil
+	}
 	buf := make([]byte, 0, 32+w*hh*4)
 	buf = fmt.Appendf(buf, "ui %d %d %d %d\n", x, y, w, hh)
 	for r := y; r < y+hh; r++ {
@@ -166,8 +176,50 @@ func (h *hwPlayer) queueUI(buf []byte) error {
 }
 
 type hwItem struct {
-	b  []byte
-	ui bool
+	b    []byte
+	ui   bool
+	fn   func() error // instead of b: a call to the controls' layer (h.ctl)
+	show bool         // fn shows the layer (a newer one replaces it while waiting)
+}
+
+// hwControls draws the controls over a film on a layer above the film's (marginsf.cpp,
+// commands 11-13): marginplay can't (2026-12-05, bridge order 0006: gralloc refused its
+// buffers and its eglInitialize crashed). sfGPU is one.
+type hwControls interface {
+	controls(x, y, w, h int, pix []byte) error // a rectangle of the picture, RGBA premultiplied
+	controlsShow(r image.Rectangle) error      // post the picture, showing r (empty: hide)
+	controlsOff() error                        // hide it and free its picture
+}
+
+// queueCtl queues a call to the controls' layer, in order with the rest.
+func (h *hwPlayer) queueCtl(fn func() error, show bool, n int) {
+	h.qmu.Lock()
+	if h.qclosed {
+		h.qmu.Unlock()
+		return
+	}
+	if show {
+		for i, q := range h.queue {
+			if q.show {
+				h.queue = append(h.queue[:i], h.queue[i+1:]...)
+				break
+			}
+		}
+	}
+	h.queue = append(h.queue, hwItem{fn: fn, ui: n > 0, show: show, b: make([]byte, 0, n)})
+	h.qbytes += n
+	if h.qbytes > hwQueueMax {
+		kept := h.queue[:0]
+		for _, q := range h.queue {
+			if !q.ui {
+				kept = append(kept, q)
+			}
+		}
+		h.queue, h.qbytes = kept, 0
+		h.resync.Store(true)
+	}
+	h.qmu.Unlock()
+	h.wake()
 }
 
 func (h *hwPlayer) wake() {
@@ -187,6 +239,13 @@ func (h *hwPlayer) writeLoop() {
 		closing := h.qclosed
 		h.qmu.Unlock()
 		for _, it := range q {
+			if it.fn != nil {
+				if err := it.fn(); err != nil && !h.ctlErr {
+					h.ctlErr = true // once a film: it would say so at every change
+					log.Printf("playbox: controls layer: %v", err)
+				}
+				continue
+			}
 			if _, err := h.in.Write(it.b); err != nil {
 				return
 			}
@@ -602,6 +661,9 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 		p.duration = h.dur
 	}
 	v.pos = start
+	if d, ok := c.gpu.(hwControls); ok { // the controls go to Margin's GPU helper's own layer
+		h.ctl = d
+	}
 	v.hw, v.frame, v.fw, v.fh, v.msg, v.overlay, v.ovKey = h, hwFrame, 0, 0, "", nil, ""
 	// Margin's own screen goes black under the film (the letterbox bands are it).
 	s := c.s
@@ -778,6 +840,9 @@ func (c *console) hwSync(v *videoPlayer) {
 		c.hwCrop(h)
 	} else {
 		h.send("hide")
+		if d := h.ctl; d != nil {
+			h.queueCtl(func() error { return d.controlsShow(image.Rectangle{}) }, true, 0)
+		}
 	}
 }
 
@@ -785,6 +850,7 @@ func (c *console) hwSync(v *videoPlayer) {
 // Caller holds drawMu.
 func (c *console) hwFallback(v *videoPlayer, why string) {
 	h := v.hw
+	h.ctlOff()
 	v.hw, v.frame, v.overlay, v.ovKey = nil, nil, nil, ""
 	hwFails++
 	log.Printf("playbox: video chip: %s: on the processor from %s", why, clockText(v.pos))
@@ -811,6 +877,7 @@ func (c *console) hwFallback(v *videoPlayer, why string) {
 // hwStop closes the chip's player (the film closed). Caller holds drawMu.
 func (c *console) hwStop(v *videoPlayer) {
 	if h := v.hw; h != nil {
+		h.ctlOff()
 		v.hw = nil
 		hwMediaDone()
 		go func() {
@@ -830,6 +897,9 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 		return
 	}
 	if h.ui == nil {
+		if d := h.ctl; d != nil { // start from a clear layer
+			h.queueCtl(d.controlsOff, false, 0)
+		}
 		h.ui, h.sent = make([]byte, W*H*4), make([]byte, W*H*4)
 		h.ink = make([][2]int, H)
 		for i := range h.ink {
@@ -899,6 +969,9 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 	flush := func(end int) {
 		if run >= 0 && rx0 < rx1 {
 			h.sendUI(rx0, run, rx1-rx0, end-run, W, h.ui)
+			if h.ctl != nil {
+				h.cropSent = false // its picture is posted with the show that follows
+			}
 			for r := run; r < end; r++ {
 				copy(h.sent[(r*W+rx0)*4:(r*W+rx1)*4], h.ui[(r*W+rx0)*4:(r*W+rx1)*4])
 			}
@@ -944,5 +1017,16 @@ func (c *console) hwCrop(h *hwPlayer) {
 		return
 	}
 	h.crop, h.cropSent = r, true
+	if d := h.ctl; d != nil {
+		h.queueCtl(func() error { return d.controlsShow(r) }, true, 0)
+		return
+	}
 	h.send("uicrop %d %d %d %d", r.Min.X, r.Min.Y, r.Dx(), r.Dy())
+}
+
+// ctlOff hides the controls' layer when the film closes (queued before the helper's quit).
+func (h *hwPlayer) ctlOff() {
+	if d := h.ctl; d != nil {
+		h.queueCtl(d.controlsOff, false, 0)
+	}
 }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"image"
 	"io"
 	"os"
 	"os/exec"
@@ -329,4 +330,98 @@ func TestHWVideoFailsToProcessor(t *testing.T) {
 		once.Do(func() { t.Fatal("hevc taken for the chip") })
 	}
 	c.vid = nil
+}
+
+// fakeCtlGPU stands for marginsf's controls layer (commands 11-13).
+type fakeCtlGPU struct {
+	mu        sync.Mutex
+	mirror    []byte
+	shown     image.Rectangle
+	shows     int
+	offs      int
+	lastWhole []byte // the picture when it was last turned off
+}
+
+func (g *fakeCtlGPU) images() (old, nu []byte)        { return nil, nil }
+func (g *fakeCtlGPU) load() error                     { return nil }
+func (g *fakeCtlGPU) frame(q []quad, last bool) error { return nil }
+func (g *fakeCtlGPU) close()                          {}
+func (g *fakeCtlGPU) controls(x, y, w, h int, pix []byte) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.mirror == nil {
+		g.mirror = make([]byte, 1920*1200*4)
+	}
+	for r := 0; r < h; r++ {
+		copy(g.mirror[((y+r)*1920+x)*4:((y+r)*1920+x+w)*4], pix[r*w*4:(r+1)*w*4])
+	}
+	return nil
+}
+func (g *fakeCtlGPU) controlsShow(r image.Rectangle) error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.shown = r
+	g.shows++
+	return nil
+}
+func (g *fakeCtlGPU) controlsOff() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.offs++
+	if g.mirror != nil {
+		g.lastWhole = g.mirror
+	}
+	g.mirror, g.shown = nil, image.Rectangle{}
+	return nil
+}
+
+// With Margin's GPU helper there, the controls over a chip film go to its layer (not to
+// marginplay, which can't draw them on the tablet), and the layer goes when the film closes.
+func TestHWControlsOnGPULayer(t *testing.T) {
+	c := testConsole(t)
+	f := hwTestSetup(t, "MARGIN_FAKE_DUR=2500")
+	g := &fakeCtlGPU{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	drawMu.Lock()
+	c.gpu = g
+	c.mode, c.screenOn = modeVideo, true
+	v := &videoPlayer{req: videoReq{title: "Big Buck Bunny"}, state: "probing", speed: 1, ctx: ctx, cancel: cancel, scrub: -1, loadAt: time.Now()}
+	c.vid = v
+	drawMu.Unlock()
+	t.Cleanup(func() { drawMu.Lock(); c.gpu = nil; drawMu.Unlock() })
+	if !c.hwTry(v, mp4Probe(), "http://127.0.0.1:9/t/abc/0", "") {
+		t.Fatal("the chip wasn't used")
+	}
+	hwWait(t, "playing", 3*time.Second, func() bool { drawMu.Lock(); defer drawMu.Unlock(); return v.state == "playing" })
+	drawMu.Lock()
+	c.videoShowControls(true)
+	c.videoRedraw()
+	parts := v.overlay
+	drawMu.Unlock()
+	hwWait(t, "controls shown on the GPU layer", 2*time.Second, func() bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.shows > 0 && !g.shown.Empty()
+	})
+	if f.has("ui ") {
+		t.Fatal("controls were sent to marginplay too")
+	}
+	drawMu.Lock()
+	c.stopVideo()
+	drawMu.Unlock()
+	hwWait(t, "the layer to go", 3*time.Second, func() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.offs >= 2 })
+	s := newScreen(nil, 1920, 1200, 7680, 32, bitfield{16, 8, 0}, bitfield{8, 8, 0}, bitfield{0, 8, 0}, Rot90)
+	for _, p := range parts {
+		blendPart(s, p, false)
+	}
+	g.mu.Lock()
+	mirror := g.lastWhole
+	g.mu.Unlock()
+	for i, px := range words(s.buf) {
+		r, gg, b := byte(px>>16), byte(px>>8), byte(px)
+		if mirror[4*i] != r || mirror[4*i+1] != gg || mirror[4*i+2] != b {
+			t.Fatalf("GPU controls layer differs at x %d y %d: %v, want %d %d %d", i%1920, i/1920, mirror[4*i:4*i+4], r, gg, b)
+		}
+	}
 }

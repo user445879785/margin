@@ -1291,6 +1291,24 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       flood it); the user saw no test band. So marginplay now falls back to the GPU for that
       layer (disconnect CPU, EGL window + one 1920x1200 RGBA texture, rows uploaded as they
       change, a full quad swapped: glUI/glUIDraw); "# controls drawn on the GPU" when it works.
+- [x] **Playbox: Optimal, sound converted for the chip, Downloads tab, YouTube quality (2026-12-05).**
+      Optimal sort (default, Quick Play): not heavy (4K/HEVC/AV1/10-bit) first, then seeders tier
+      (15+), then 1080p if the chip is ready else 720p. hwremux.go: H.264 with sound Android can't
+      take (DDP/AC3/DTS, YouTube's separate sound) plays on the chip with ffmpeg copying the
+      picture and making AAC, MPEG-TS over a local HTTP:// address; a seek starts a new helper.
+      Order 0006 findings: Family Guy was AVI (processor); the controls layer in marginplay fails
+      both ways (gralloc "invalid gralloc handle", lock -22; EGL crashed in eglInitialize →
+      WSEGL_InitialiseDisplay, tombstone_07). So marginplay no longer tries; marginsf (whose EGL
+      works) has a second layer for them, RGBA at 0x40000003 with its own context (commands
+      11 rect+pixels / 12 show cropped / 13 off; hwControls in hwvideo.go, queued in order by the
+      player's writeLoop). Downloads tab (downloads_tab.go): every torrent/film/YouTube/podcast
+      download with %, bytes, speed, time left, stop; Internet speed from /proc/net/dev; rows
+      redrawn in place every 20 ms (only changed rows). YouTube: yt-dlp's cache is on now
+      (--cache-dir /var/cache/margin-yt-dlp; --no-cache-dir made it fetch and solve YouTube's
+      player each time: ~36 s "Asking YouTube" on the user's photo), one fetch per video shared by
+      the page and Play (ytInfoBusy); the player's quality pill lists the video's heights
+      (ytHeights) and replays from where it is (ytSwitchQuality, no new yt-dlp run).
+      **None of it verified on the tablet yet.**
 - [x] **Claude tab signed in with the user's Claude account (2026-12-03)**: Terminal > Claude,
       `/login` runs the real Claude Code 2.1.112 (claude_code.go; the last plain-JS version, the
       newer ones are 64-bit only) on Alpine's Node.js: it installed and ran on the tablet. The

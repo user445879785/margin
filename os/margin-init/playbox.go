@@ -634,6 +634,8 @@ func (c *console) playboxPage() *page {
 		return c.nowPlayingPage()
 	case "library":
 		return c.pbLibraryPage()
+	case "downloads":
+		return c.dlPage()
 	case "addons":
 		return c.pbAddonsPage()
 	case "settings":
@@ -1986,6 +1988,10 @@ func (c *console) playboxTap(id string) bool {
 	case strings.HasPrefix(id, "pb:jstop:"):
 		if j := engine.job(strings.TrimPrefix(id, "pb:jstop:")); j != nil {
 			engine.stop(j)
+		}
+	case strings.HasPrefix(id, "pb:dlstop:"):
+		if i, err := strconv.Atoi(strings.TrimPrefix(id, "pb:dlstop:")); err == nil && i >= 0 && i < len(c.dl.stops) && c.dl.stops[i] != nil {
+			c.dl.stops[i]()
 		}
 	case strings.HasPrefix(id, "pb:hstop:"):
 		if dl := pb.httpDL[strings.TrimPrefix(id, "pb:hstop:")]; dl != nil {

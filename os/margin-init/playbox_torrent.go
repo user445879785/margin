@@ -493,6 +493,20 @@ func (e *torrentEngine) jobFor(key string) *tjob {
 	return nil
 }
 
+// activeJobs lists the torrents bringing data (downloads and films playing), for Downloads.
+func (e *torrentEngine) activeJobs() []*tjob {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var out []*tjob
+	for _, j := range e.jobs {
+		if j.state == "resolving" || j.state == "downloading" || j.state == "ready" {
+			out = append(out, j)
+		}
+	}
+	sort.Slice(out, func(a, b int) bool { return out[a].started.Before(out[b].started) })
+	return out
+}
+
 // downloadsRunning lists the downloads not yet finished, for the library.
 func (e *torrentEngine) downloadsRunning() []*tjob {
 	e.mu.Lock()

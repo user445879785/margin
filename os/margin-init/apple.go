@@ -374,7 +374,7 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		search = "tab:search"
 	case playbox:
 		names = []tabItem{{id: "pbt:discover", label: "Films"}, {id: "pbt:youtube", label: "YouTube"}, {id: "pbt:podcasts", label: "Podcasts"},
-			{id: "pbt:library", label: "Library"}, {id: "pbt:addons", label: "Add-ons"}, {id: "pbt:settings", label: "Settings"}}
+			{id: "pbt:library", label: "Library"}, {id: "pbt:downloads", label: "Downloads"}, {id: "pbt:addons", label: "Add-ons"}, {id: "pbt:settings", label: "Settings"}}
 		search = "pb:search"
 	case terminal: // the Terminal's two tabs (termtabs.go)
 		names = []tabItem{{id: termTabIDs[termShell], label: "Shell"}, {id: termTabIDs[termClaude], label: "Claude"}}

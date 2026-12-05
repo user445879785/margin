@@ -161,7 +161,7 @@ func (c *console) viewKeyOf() string {
 		if pb.sel != nil {
 			sel = fmt.Sprintf("%p|%d", pb.sel, pb.sel.season)
 		}
-		if pb.view == "nowplaying" { // it moves every second
+		if pb.view == "nowplaying" || pb.view == "downloads" { // they move all the time
 			return ""
 		}
 		yt, pc := "", ""

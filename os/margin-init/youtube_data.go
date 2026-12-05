@@ -253,7 +253,10 @@ func ytdlpRetired(msg string) bool {
 
 // ytdlpArgs are the options every run takes.
 func ytdlpArgs() []string {
-	args := []string{ytdlpPath, "--no-warnings", "--ignore-config", "--no-cache-dir", "--socket-timeout", "20"}
+	// The cache keeps YouTube's player code and the signature work done on it between runs:
+	// without it (--no-cache-dir until 2026-12-05) every video fetched and solved them again,
+	// ~30 s on the Atom before a video started (user's photo: "Asking YouTube… 0:36").
+	args := []string{ytdlpPath, "--no-warnings", "--ignore-config", "--cache-dir", "/var/cache/margin-yt-dlp", "--socket-timeout", "20"}
 	if proxyAddr != "" {
 		args = append(args, "--proxy", "http://"+proxyAddr)
 	}
@@ -506,16 +509,41 @@ func subRefs(m map[string][]ytSubtitleRef, spoken string, auto bool) []addonSubt
 var (
 	ytInfoMu    sync.Mutex
 	ytInfoCache = map[string]*ytInfo{}
+	ytInfoBusy  map[string]chan struct{} // being asked now, closed when the answer is in
 )
 
 // ytVideoInfo is a video's page; addresses expire after a few hours, so it's asked again then.
 func ytVideoInfo(ctx context.Context, id string) (*ytInfo, error) {
-	ytInfoMu.Lock()
-	if in := ytInfoCache[id]; in != nil && time.Since(in.At) < 2*time.Hour {
+	for {
+		ytInfoMu.Lock()
+		if in := ytInfoCache[id]; in != nil && time.Since(in.At) < 2*time.Hour {
+			ytInfoMu.Unlock()
+			return in, nil
+		}
+		// Already being asked (the video's page asks as it opens; Play right after it must not
+		// start a second yt-dlp, which would halve the speed of both): wait for that answer.
+		wait := ytInfoBusy[id]
+		if wait == nil {
+			if ytInfoBusy == nil {
+				ytInfoBusy = map[string]chan struct{}{}
+			}
+			ytInfoBusy[id] = make(chan struct{})
+			ytInfoMu.Unlock()
+			break
+		}
 		ytInfoMu.Unlock()
-		return in, nil
+		select {
+		case <-wait:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	ytInfoMu.Unlock()
+	defer func() {
+		ytInfoMu.Lock()
+		close(ytInfoBusy[id])
+		delete(ytInfoBusy, id)
+		ytInfoMu.Unlock()
+	}()
 	out, err := runYtdlp(ctx, "-J", "--no-playlist", "https://www.youtube.com/watch?v="+id)
 	if err != nil {
 		return nil, err
@@ -864,7 +892,11 @@ type ytGet struct {
 	v      ytVideo
 	mu     sync.Mutex
 	frac   float64
-	state  string // "downloading", "saved", "failed", "cancelled"
+	part   int   // 1 the picture, 2 the sound
+	got    int64 // of the part being downloaded
+	size   int64
+	speed  float64 // bytes a second, as yt-dlp says
+	state  string  // "downloading", "saved", "failed", "cancelled"
 	err    string
 	path   string
 	cancel context.CancelFunc
@@ -954,8 +986,12 @@ func (g *ytGet) run(ctx context.Context, changed func()) error {
 			} else {
 				f *= 0.9
 			}
+			size, speed := ytProgress(l)
 			g.mu.Lock()
-			g.frac = f
+			g.frac, g.part, g.speed = f, max(part, 1), speed
+			if size > 0 {
+				g.size, g.got = size, int64(float64(size)*pct/100)
+			}
 			g.mu.Unlock()
 			if changed != nil && time.Since(last) > 2*time.Second {
 				last = time.Now()

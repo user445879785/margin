@@ -21,6 +21,9 @@ const qualityRows = 7
 // has no other source to change to. Caller holds drawMu.
 func (c *console) videoQualityLabel() string {
 	v := c.vid
+	if v != nil && v.req.ytHeight > 0 && len(v.req.ytHeights) >= 2 {
+		return strconv.Itoa(v.req.ytHeight) + "p"
+	}
 	if v == nil || v.req.cur == nil || len(c.videoQualityChoices()) < 2 {
 		return ""
 	}
@@ -74,8 +77,11 @@ func (c *console) videoQualityParts() []*ovPart {
 	if v == nil || !v.qualityOpen {
 		return nil
 	}
+	if v.req.ytHeight > 0 && len(v.req.ytHeights) >= 2 {
+		return c.ytQualityParts()
+	}
 	list := c.videoQualityChoices()
-	v.qualityList = list
+	v.qualityList, v.ytQualities = list, nil
 	f := apple()
 	W, H := c.s.fbW, c.s.fbH
 	const rowH, pad, pw = 110, 30, 1100
@@ -157,3 +163,85 @@ func (c *console) videoSwitchSource(s *addonStream) {
 
 // videoOpenHook, in tests, takes the request instead of opening it.
 var videoOpenHook func(*console, videoReq)
+
+// --- YouTube --------------------------------------------------------------------------------------
+
+// ytHeights are the picture heights a video has that the tablet can play (H.264 preferred, as
+// the player picks), best first.
+func ytHeights(fs []ytFormat) []int {
+	var out []int
+	seen := map[int]bool{}
+	for _, h := range []int{1080, 720, 480, 360, 240, 144} {
+		if p, ok := pickFormats(fs, h, false); ok && p.height > 0 && p.height <= 1080 && !seen[p.height] {
+			seen[p.height] = true
+			out = append(out, p.height)
+		}
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(out)))
+	return out
+}
+
+// ytSmoothMax is the tallest picture that plays smoothly: the video chip's 1080p, else 480p.
+func ytSmoothMax() int {
+	if chipReady() {
+		return 1080
+	}
+	return 480
+}
+
+// ytQualityParts draws the list of a YouTube video's heights. Caller holds drawMu.
+func (c *console) ytQualityParts() []*ovPart {
+	v := c.vid
+	hs := v.req.ytHeights
+	v.qualityList, v.ytQualities = nil, hs
+	f := apple()
+	W, H := c.s.fbW, c.s.fbH
+	const rowH, pad, pw = 110, 30, 900
+	ph := pad*2 + 80 + rowH*len(hs)
+	x0, y0 := (W-pw)/2, (H-ph)/2
+	cur := v.req.ytHeight
+	return []*ovPart{c.ovKeep("quality", fmt.Sprint("yt", cur, hs), func(add func(string, image.Rectangle)) *ovPart {
+		p := newOvPart(pw, ph, x0, y0)
+		ovRound(p.img, p.img.Rect, 40, ovGlass)
+		ovRound(p.img, p.img.Rect, 40, ovGlass)
+		ovText(p.img, f.headline, pad+20, pad+55, "Quality", false)
+		for i, h := range hs {
+			ry := pad + 80 + rowH*i
+			r := image.Rect(pad, ry, pw-pad, ry+rowH-10)
+			if h == cur {
+				ovRound(p.img, r, 30, ovGlass)
+			}
+			label := strconv.Itoa(h) + "p"
+			if h > ytSmoothMax() {
+				label += " · slow here"
+			}
+			ovText(p.img, f.headline, r.Min.X+30, r.Min.Y+62, label, false)
+			if h == cur {
+				ovText(p.img, f.callout, r.Max.X-30-ui.TextWidth(f.callout, "Playing"), r.Min.Y+62, "Playing", false)
+			}
+			add("v:q:"+strconv.Itoa(i), r.Add(image.Pt(x0, y0)))
+		}
+		return p.seal()
+	})}
+}
+
+// ytSwitchQuality plays the YouTube video at height h from where it is (YouTube's answer is
+// kept, so no new yt-dlp run: the change takes as long as opening the new stream). Caller
+// holds drawMu.
+func (c *console) ytSwitchQuality(h int) {
+	v := c.vid
+	if v == nil || h == v.req.ytHeight || v.req.prepare == nil {
+		c.videoRedraw()
+		return
+	}
+	req := v.req
+	req.start, req.speed, req.subLang = v.pos, v.speed, v.subLang
+	req.ytWant = h
+	req.direct, req.audioURL, req.lower = "", "", nil
+	if videoOpenHook != nil {
+		videoOpenHook(c, req)
+		return
+	}
+	c.openVideo(req)
+	c.toastVideo("Changing to " + strconv.Itoa(h) + "p…")
+}

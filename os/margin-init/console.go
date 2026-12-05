@@ -148,6 +148,7 @@ type console struct {
 	aud              *listenPlayer // what's being listened to (listen.go), nil when nothing
 	yt               ytUI          // Playbox's YouTube tab (youtube.go)
 	pc               pcUI          // Playbox's Podcasts tab (podcasts.go)
+	dl               dlUI          // Playbox's Downloads tab (downloads_tab.go)
 	br               browserUI     // the Browser tab (browser.go)
 	clients          map[net.Conn]bool
 }
