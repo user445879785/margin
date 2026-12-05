@@ -917,6 +917,7 @@ func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*htt
 	}
 	resp, total, err := piece(start)
 	if err != nil {
+		log.Printf("playbox: relay: %v", err)
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}

@@ -12,6 +12,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net/url"
 	"os"
 	"os/exec"
 	"regexp"
@@ -1317,7 +1318,8 @@ func (c *console) videoPrepare(v *videoPlayer) {
 		return
 	}
 	if err != nil {
-		fail("This film can't be played: " + err.Error())
+		log.Printf("playbox: can't play: %v", err)
+		fail("This film can't be played: " + videoErr(err))
 		return
 	}
 	// The tablet's video chip, the way Android played films (hwvideo.go); else the processor.
@@ -2948,4 +2950,27 @@ func procCPU(cmd *exec.Cmd) float64 {
 	ut, _ := strconv.ParseFloat(f[11], 64) // utime and stime: fields 14 and 15, in ticks of 1/100 s
 	st, _ := strconv.ParseFloat(f[12], 64)
 	return (ut + st) / 100
+}
+
+// errAddr matches web addresses in an error, which ffmpeg prints whole (a YouTube address is
+// ~1500 characters: it filled the failure screen, 2026-12-05).
+var errAddr = regexp.MustCompile(`(?i)\b(https?|file)://\S+`)
+
+// videoErr is a player error as shown on screen: addresses cut out (the log keeps them whole).
+func videoErr(err error) string {
+	s := errAddr.ReplaceAllStringFunc(err.Error(), func(a string) string {
+		core := strings.TrimRight(a, ":,.")
+		tail := a[len(core):]
+		if u, e := url.Parse(core); e == nil && u.Host != "" {
+			if strings.HasPrefix(u.Host, "127.0.0.1") {
+				return "the stream" + tail
+			}
+			return u.Host + tail
+		}
+		return "the address" + tail
+	})
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "…"
+	}
+	return s
 }
