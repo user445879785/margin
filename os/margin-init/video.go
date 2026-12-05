@@ -128,6 +128,7 @@ type videoPlayer struct {
 	ovKept                map[string]*ovKept // overlay parts as last drawn (ovKeep)
 	qualityOpen           bool               // the quality list is open (video_quality.go)
 	ccOpen                bool               // the subtitles list is open (video_gestures.go)
+	more                  videoMore          // the More videos sheet (video_more.go)
 	qualityList           []*addonStream     // its rows, as drawn
 	ytQualities           []int              // its rows for a YouTube video (heights), as drawn
 	subLangs              []string
@@ -1859,6 +1860,9 @@ var videoSpeeds = []float64{1, 1.25, 1.5, 2, 0.5, 0.75}
 
 // videoTap handles a control. Caller holds drawMu.
 func (c *console) videoTap(id string) {
+	if c.videoMoreTap(id) {
+		return
+	}
 	v := c.vid
 	v.ctlUntil = time.Now().Add(ctlShowFor)
 	if i, ok := strings.CutPrefix(id, "v:q:"); ok {
@@ -1920,6 +1924,8 @@ func (c *console) videoTap(id string) {
 		}
 		c.toastVideo(strconv.FormatFloat(v.speed, 'g', -1, 64) + "×")
 		c.videoRestart()
+	case "v:more":
+		c.videoMoreToggle()
 	case "v:nextch":
 		if k := chapterAt(v.req.chapters, v.pos); k+1 < len(v.req.chapters) {
 			c.videoSeek(v.req.chapters[k+1].Start)
@@ -1979,7 +1985,7 @@ func (c *console) videoTouch(p TouchPoint) {
 		t.startBrightness, t.startVolume = c.cfg.Brightness, pbSettingsNow().Volume
 		if v.controls && !v.menuOpen && !v.qualityOpen && !v.ccOpen && v.probe != nil && v.probe.duration > 0 {
 			// The whole timeline band answers (the line itself is thin), from the first touch.
-			if tr := c.videoTrack(); (image.Point{x, y}).In(image.Rect(tr.Min.X-80, tr.Min.Y-90, tr.Max.X+80, H)) {
+			if tr := c.videoTrack(); (image.Point{x, y}).In(image.Rect(tr.Min.X-80, tr.Min.Y-30, tr.Max.X+80, H)) && !v.more.open {
 				t.kind, t.scrubbing = "scrub", true
 				v.scrub = c.trackTime(x)
 				c.videoWantPreview(v, v.scrub)
@@ -1989,6 +1995,14 @@ func (c *console) videoTouch(p TouchPoint) {
 	case p.Moved && t.down:
 		t.x, t.y = x, y
 		dx, dy := x-t.x0, y-t.y0
+		if v.more.open && t.y0 >= H-moreSheetH && (t.kind == "more" || abs(dx) >= 12) {
+			if t.kind != "more" {
+				t.kind, t.moved, t.startVal = "more", true, v.more.off
+			}
+			v.more.off = c.videoMoreClamp(t.startVal - dx)
+			c.onFrame(&v.gest, c.videoRedraw)
+			return
+		}
 		if t.kind == "scrub" { // follows the finger from the first pixel (no slop)
 			t.moved = t.moved || abs(dx) >= 6
 			v.scrub = c.trackTime(x)
@@ -2061,6 +2075,18 @@ func (c *console) videoTouch(p TouchPoint) {
 				}
 			}
 			v.menuOpen = false
+			c.videoRedraw()
+			return
+		}
+		if v.more.open {
+			for _, b := range v.buttons {
+				if (image.Point{x, y}).In(b.r) && strings.HasPrefix(b.id, "v:more") {
+					c.videoTap(b.id)
+					return
+				}
+			}
+			v.more.open = false
+			v.ctlUntil = time.Now().Add(ctlShowFor)
 			c.videoRedraw()
 			return
 		}
@@ -2212,7 +2238,40 @@ func ovTextCenter(img *image.RGBA, f font.Face, cx, cy int, s string) {
 // videoTrack is the timeline's rectangle (landscape).
 func (c *console) videoTrack() image.Rectangle {
 	W, H := c.s.fbW, c.s.fbH
-	return image.Rect(180, H-120, W-180, H-80)
+	return image.Rect(150, H-ovTrackY-5, W-150, H-ovTrackY+5) // 10 px, almost the whole width
+}
+
+// The overlay's bands (landscape): the top row's height and centre, the bottom band's height,
+// and the timeline's centre above the bottom edge. Inside a 16:9 film's picture (60 px of black
+// above and below it on this panel), so nothing hangs into the black bands.
+const (
+	ovTopH   = 230
+	ovTopRow = 130
+	ovBotH   = 250
+	ovTrackY = 100
+)
+
+// ovRed is the played part of the timeline (YouTube's red).
+var ovRed = color.RGBA{255, 40, 40, 255}
+
+// ovFade darkens a band softly towards the screen's edge (top: fading downwards), so white
+// text and buttons read on any picture.
+func ovFade(img *image.RGBA, top bool) {
+	h := img.Rect.Dy()
+	for y := 0; y < h; y++ {
+		d := y
+		if !top {
+			d = h - 1 - y
+		}
+		a := uint8(150 * (h - d) * (h - d) / (h * h)) // strongest at the edge
+		if a == 0 {
+			continue
+		}
+		row := img.Pix[y*img.Stride : y*img.Stride+4*img.Rect.Dx()]
+		for x := 0; x < len(row); x += 4 {
+			row[x], row[x+1], row[x+2], row[x+3] = 0, 0, 0, a
+		}
+	}
 }
 
 func (c *console) trackTime(x int) float64 {
@@ -2234,35 +2293,38 @@ func (c *console) videoOverlay() []*ovPart {
 		// The top: close, the title; CC, speed, turn, on the right. Kept while its labels stay.
 		topKey := fmt.Sprint(loading, v.req.title, loading, len(v.req.chapters) > 1, v.hw == nil, v.light, v.speed, v.subLangs, v.subLang, c.videoQualityLabel())
 		parts = append(parts, c.ovKeep("top", topKey, func(add func(string, image.Rectangle)) *ovPart {
-			top := newOvPart(W, 170, 0, 0)
-			ovCircle(top.img, 100, 90, 50, ovGlass)
-			line(top.img, 82, 72, 118, 108, 6, ovWhite)
-			line(top.img, 118, 72, 82, 108, 6, ovWhite)
-			add("v:close", image.Rect(30, 20, 170, 160))
-			title := v.req.title
-			tw := min(ui.TextWidth(f.headline, visual(title))+60, W-1000)
-			ovRound(top.img, image.Rect(170, 50, 170+tw, 130), 40, ovGlass)
-			ovText(top.img, f.headline, 200, 102, clip(f.headline, title, tw-60), false)
-			rx := W - 40
-			pill := func(id, label string) {
-				w := ui.TextWidth(f.headline, label) + 60
-				r := image.Rect(rx-w, 50, rx, 130)
-				ovRound(top.img, r, 40, ovGlass)
-				ovTextCenter(top.img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, label)
-				add(id, r.Inset(-10))
-				rx -= w + 20
+			// A clean row like a modern landscape player (2026-12-05, the user's marked photo):
+			// close on the left, the title in one line, the buttons on the right with even gaps,
+			// all on a soft fade so the text reads on any picture. Laid out right to left first,
+			// so the title stops before the buttons instead of running under them.
+			top := newOvPart(W, ovTopH, 0, 0)
+			ovFade(top.img, true)
+			const cy, ph, gap = ovTopRow, 84, 34
+			line(top.img, 63, cy-19, 101, cy+19, 6, ovWhite) // close: a plain cross, as the YouTube app
+			line(top.img, 101, cy-19, 63, cy+19, 6, ovWhite)
+			add("v:close", image.Rect(20, cy-70, 150, cy+70))
+			rx := W - 70
+			box := func(w int) image.Rectangle {
+				r := image.Rect(rx-w, cy-ph/2, rx, cy+ph/2)
+				rx -= w + gap
+				return r
+			}
+			pill := func(id, label string) { // a plain icon or word, no capsule behind it
+				r := box(max(ui.TextWidth(f.title, visual(label)), 56))
+				m := f.title.Metrics()
+				ovText(top.img, f.title, (r.Min.X+r.Max.X)/2-ui.TextWidth(f.title, visual(label))/2, cy-(m.Ascent+m.Descent).Ceil()/2+m.Ascent.Ceil(), label, true)
+				add(id, r.Inset(-gap/2))
 			}
 			// iconPill: a badge drawn like the CC sign (a rounded box with letters; filled when
 			// on), with a short label after it when there is one.
 			iconPill := func(id, badge, label string, on bool) {
 				bw := ui.TextWidth(f.callout, badge) + 26
-				w := bw + 60
+				w := bw
 				if label != "" {
 					w += ui.TextWidth(f.callout, label) + 14
 				}
-				r := image.Rect(rx-w, 50, rx, 130)
-				ovRound(top.img, r, 40, ovGlass)
-				b := image.Rect(r.Min.X+30, 68, r.Min.X+30+bw, 112)
+				r := box(w)
+				b := image.Rect(r.Min.X, cy-24, r.Min.X+bw, cy+24)
 				ovRound(top.img, b, 9, ovWhite)
 				ink := color.RGBA{0, 0, 0, 255}
 				if !on {
@@ -2270,61 +2332,67 @@ func (c *console) videoOverlay() []*ovPart {
 					ink = ovWhite
 				}
 				m := f.callout.Metrics()
-				ty := (b.Min.Y+b.Max.Y)/2 - (m.Ascent+m.Descent).Ceil()/2 + m.Ascent.Ceil()
+				ty := cy - (m.Ascent+m.Descent).Ceil()/2 + m.Ascent.Ceil()
 				ui.DrawText(top.img, f.callout, b.Min.X+13, ty, ink, badge)
 				if label != "" {
-					ovText(top.img, f.callout, b.Max.X+14, ty, label, false)
+					ovText(top.img, f.callout, b.Max.X+14, ty, label, true)
 				}
-				add(id, r.Inset(-10))
-				rx -= w + 20
+				add(id, r.Inset(-gap/2))
 			}
-			// Right to left, as the YouTube app: subtitles and quality as icons first, then
-			// settings, speed and the rest (2026-12-05, user: "the cc needs its own icon as
-			// well as video quality"; a tap opens a short list).
+			// Right to left, as the YouTube app: settings last, then subtitles and quality, then
+			// turning and speed. The picture's size (SD/HD) is in ⚙ (Picture).
+			if !loading {
+				pill("v:menu", "⚙")
+			}
 			if !loading && len(v.subLangs) > 0 {
 				iconPill("v:cc", "CC", "", v.subLang != "")
 			}
 			if q := c.videoQualityLabel(); !loading && q != "" {
 				iconPill("v:quality", qualityBadge(q), q, false)
 			}
-			if !loading {
-				pill("v:menu", "⚙")
-			}
 			pill("v:flip", "⟲")
-			if !loading && len(v.req.chapters) > 1 {
-				pill("v:nextch", "Next Chapter")
-			}
 			if !loading {
-				if v.hw == nil { // on the chip the picture is always whole
-					pill("v:light", map[bool]string{true: "SD", false: "HD"}[v.light])
-				}
 				pill("v:speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×")
+			}
+			// The title in bold, the channel under it, from after the cross to before the icons.
+			tx, tw := 150, rx+gap-50-150
+			if tw > 120 {
+				sub := ""
+				if v.req.item.Type == "youtube" {
+					sub = v.req.item.ReleaseInfo
+				}
+				ty := cy + 8
+				if sub != "" {
+					ty = cy - 6
+					ovText(top.img, f.callout, tx, cy+44, clip(f.callout, sub, tw), true)
+				}
+				ovText(top.img, f.title, tx, ty, clip(f.title, v.req.title, tw), true)
 			}
 			return top.seal()
 		}))
 	}
 	if loading {
 		parts = append(parts, c.videoLoadingParts()...)
-	} else if v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed" {
+	} else if (v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed") && !v.more.open {
 		// The middle: back 10, play or pause, forward 10.
 		parts = append(parts, c.ovKeep("mid", fmt.Sprint(v.state == "paused" || v.state == "ended" || v.state == "failed"), func(add func(string, image.Rectangle)) *ovPart {
 			mid := newOvPart(760, 240, W/2-380, H/2-120)
 			cy := 120
-			ovCircle(mid.img, 120, cy, 80, ovGlass)
-			ovTextCenter(mid.img, f.headline, 120, cy, "−10")
-			ovCircle(mid.img, 380, cy, 110, ovGlass)
+			ovCircle(mid.img, 150, cy, 64, ovGlass)
+			ovTextCenter(mid.img, f.headline, 150, cy, "−10")
+			ovCircle(mid.img, 380, cy, 86, ovGlass)
 			switch v.state {
 			case "paused", "ended", "failed":
-				iconPlayTriangle(mid.img, 386, cy, 48, ovWhite)
+				iconPlayTriangle(mid.img, 386, cy, 40, ovWhite)
 			default:
-				ui.RoundRect(mid.img, image.Rect(350, cy-45, 370, cy+45), 4, ovWhite)
-				ui.RoundRect(mid.img, image.Rect(390, cy-45, 410, cy+45), 4, ovWhite)
+				ui.RoundRect(mid.img, image.Rect(355, cy-36, 371, cy+36), 4, ovWhite)
+				ui.RoundRect(mid.img, image.Rect(389, cy-36, 405, cy+36), 4, ovWhite)
 			}
-			ovCircle(mid.img, 640, cy, 80, ovGlass)
-			ovTextCenter(mid.img, f.headline, 640, cy, "+10")
-			add("v:back", image.Rect(W/2-380, H/2-110, W/2-180, H/2+110))
-			add("v:play", image.Rect(W/2-120, H/2-120, W/2+120, H/2+120))
-			add("v:fwd", image.Rect(W/2+180, H/2-110, W/2+380, H/2+110))
+			ovCircle(mid.img, 610, cy, 64, ovGlass)
+			ovTextCenter(mid.img, f.headline, 610, cy, "+10")
+			add("v:back", image.Rect(W/2-330, H/2-100, W/2-130, H/2+100))
+			add("v:play", image.Rect(W/2-110, H/2-110, W/2+110, H/2+110))
+			add("v:fwd", image.Rect(W/2+130, H/2-100, W/2+330, H/2+100))
 			return mid.seal()
 		}))
 		// The bottom: the time, the timeline, what's left. Kept while what it shows stays.
@@ -2340,7 +2408,7 @@ func (c *console) videoOverlay() []*ovPart {
 		if dur > 0 {
 			left = "−" + clockText(max(dur-pos, 0))
 		}
-		tr := c.videoTrack().Sub(image.Pt(0, H-200))
+		tr := c.videoTrack().Sub(image.Pt(0, H-ovBotH))
 		have := -1 // how much of the torrent is here, in pixels of the line
 		if j := v.req.job; j != nil && dur > 0 {
 			if st := engine.shownStatus(j); st.Size > 0 {
@@ -2349,7 +2417,7 @@ func (c *console) videoOverlay() []*ovPart {
 		}
 		kx := tr.Min.X
 		if dur > 0 {
-			kx = tr.Min.X + int(float64(tr.Dx())*min(pos/dur, 1))
+			kx = tr.Min.X + int(float64(tr.Dx())*min(float64(int(pos))/dur, 1)) // whole seconds, as the overlay is kept
 		}
 		chName := ""
 		if k := chapterAt(v.req.chapters, pos); k >= 0 && dur > 0 && len(v.req.chapters) > 1 {
@@ -2357,13 +2425,47 @@ func (c *console) videoOverlay() []*ovPart {
 		}
 		botKey := fmt.Sprint(clockText(pos), left, have, kx, chName, dur > 0)
 		parts = append(parts, c.ovKeep("bottom", botKey, func(add func(string, image.Rectangle)) *ovPart {
-			bot := newOvPart(W, 200, 0, H-200)
-			ovRound(bot.img, image.Rect(40, 40, W-40, 180), 70, ovGlass)
-			ovText(bot.img, f.headline, 90, 124, clockText(pos), false)
-			ovText(bot.img, f.headline, W-90-ui.TextWidth(f.headline, left), 124, left, false)
-			ovRound(bot.img, tr, 7, color.RGBA{255, 255, 255, 70})
+			// The times sit above the line, never on it: played (and the chapter) on the left,
+			// what's left on the right; a thick line across with a round knob.
+			bot := newOvPart(W, ovBotH, 0, H-ovBotH)
+			ovFade(bot.img, false)
+			// Above the line, as the YouTube app: the time in a capsule, the chapter in another
+			// (tap: next chapter), "More videos" on the right; under them the line, red where
+			// played, with a red knob.
+			const ph = 72
+			py := tr.Min.Y - 34 - ph
+			capsule := func(x int, label string, fc font.Face) image.Rectangle {
+				w := ui.TextWidth(fc, visual(label)) + 56
+				r := image.Rect(x, py, x+w, py+ph)
+				ovRound(bot.img, r, ph/2, ovGlass)
+				m := fc.Metrics()
+				ovText(bot.img, fc, x+28, py+ph/2-(m.Ascent+m.Descent).Ceil()/2+m.Ascent.Ceil(), label, false)
+				return r
+			}
+			now := clockText(pos)
+			if dur > 0 {
+				now += " / " + clockText(dur)
+			} else {
+				now = left
+			}
+			tp := capsule(tr.Min.X, now, f.headline)
+			rightEdge := tr.Max.X
+			if v.req.item.Type == "youtube" {
+				label := "More videos"
+				w := ui.TextWidth(f.headline, label) + 56
+				mr := capsule(tr.Max.X-w, label, f.headline)
+				add("v:more", mr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
+				rightEdge = mr.Min.X - 20
+			}
+			if chName != "" {
+				label := clip(f.callout, chName, rightEdge-tp.Max.X-20-100) + "  ›"
+				cr := capsule(tp.Max.X+16, label, f.callout)
+				add("v:nextch", cr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
+			}
+			rad := tr.Dy() / 2
+			ovRound(bot.img, tr, rad, color.RGBA{255, 255, 255, 70})
 			if have >= 0 {
-				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, tr.Min.X+max(have, 14), tr.Max.Y), 7, color.RGBA{255, 255, 255, 110})
+				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, tr.Min.X+max(have, tr.Dy()), tr.Max.Y), rad, color.RGBA{255, 255, 255, 130})
 			}
 			if dur > 0 && len(v.req.chapters) > 1 { // chapters: a gap in the line where each starts
 				for _, ch := range v.req.chapters[1:] {
@@ -2376,13 +2478,10 @@ func (c *console) videoOverlay() []*ovPart {
 						}
 					}
 				}
-				if chName != "" {
-					ovText(bot.img, f.callout, 90+ui.TextWidth(f.headline, clockText(pos))+40, 124, clip(f.callout, chName, W/2), false)
-				}
 			}
 			if dur > 0 {
-				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, max(kx, tr.Min.X+14), tr.Max.Y), 7, ovWhite)
-				ovCircle(bot.img, kx, (tr.Min.Y+tr.Max.Y)/2, 20, ovWhite)
+				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, max(kx, tr.Min.X+tr.Dy()), tr.Max.Y), rad, ovRed)
+				ovCircle(bot.img, kx, (tr.Min.Y+tr.Max.Y)/2, 20, ovRed)
 			}
 			return bot.seal()
 		}))
@@ -2416,7 +2515,7 @@ func (c *console) videoOverlay() []*ovPart {
 		sp := *v.subImg
 		sp.y = H - 70 - sp.img.Rect.Dy()
 		if v.controls {
-			sp.y -= 230
+			sp.y -= 310
 		}
 		parts = append(parts, &sp)
 	}
@@ -2437,6 +2536,7 @@ func (c *console) videoOverlay() []*ovPart {
 		parts = append(parts, q...)
 	}
 	parts = append(parts, c.videoCCParts()...)
+	parts = append(parts, c.videoMoreParts()...)
 	parts = append(parts, c.videoGestureParts()...)
 	return parts
 }
@@ -2532,7 +2632,7 @@ func (c *console) videoOverlayKey() string {
 	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
 		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, v.pos),
-		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey()
+		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey() + c.videoMoreKey()
 }
 
 // videoRecompose puts landscape rows y0..y1-1 together again (the frame, black around it, and
