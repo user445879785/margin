@@ -59,7 +59,16 @@ func (c *console) btRedrawSoon() {
 		if c.mode == modeSettings && c.setPane == "bluetooth" && c.screenOn && !c.locked {
 			c.showPage()
 		}
+		c.drawBar() // the bar's Bluetooth icon follows the link
+		c.s.Flush()
 	})
+}
+
+// btConnected: earbuds are linked for sound.
+func btConnected() bool {
+	bt.Lock()
+	defer bt.Unlock()
+	return bt.conn != ""
 }
 
 // btMediaStarted: Android's media server was just (re)started; its audio policy forgets where the

@@ -96,6 +96,15 @@ func (c *console) drawBar() {
 		_ = i
 	}
 	ui.Circle(img, wx, wy, 3, wc)
+	if btConnected() { // Bluetooth rune, left of the Wi-Fi arcs
+		bx, by := wx-44, c.barH/2+1
+		pts := [][2]int{{-6, -6}, {6, 6}, {0, 12}, {0, -12}, {6, -6}, {-6, 6}}
+		for i := 0; i+1 < len(pts); i++ {
+			for t := 0.0; t <= 1; t += 0.04 {
+				ui.Circle(img, bx+pts[i][0]+int(t*float64(pts[i+1][0]-pts[i][0])), by+pts[i][1]+int(t*float64(pts[i+1][1]-pts[i][1])), 1, fg)
+			}
+		}
+	}
 	c.s.blitRGBA(img, 0, 0)
 }
 
