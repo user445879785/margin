@@ -27,7 +27,7 @@ const (
 	barW      = 150 // the brightness/volume bar's part: a thin line, its % above, its icon below
 	barLine   = 360 // the line's length
 	barH      = 70 + barLine + 90
-	barPoints = 200 // points a whole screen's height of sliding moves (half a screen = 0..100)
+	barPoints = 80 // points a whole screen's height of sliding moves (less sensitive, follows the finger)
 	menuW     = 1040
 	menuRow   = 92
 )
