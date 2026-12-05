@@ -335,7 +335,7 @@ func (c *console) pcShowPage() *page {
 	sh := c.pc.showMeta
 	if ok && rec.Show.Title != "" {
 		sh.Title, sh.Author = rec.Show.Title, rec.Show.Author
-		if rec.Show.Art != "" {
+		if sh.Art == "" { // Apple's 600 px artwork when there is one: the feed's is often 3000 px
 			sh.Art = rec.Show.Art
 		}
 	}
@@ -661,7 +661,7 @@ func (c *console) pcTap(id string) bool {
 		sh := pc.showMeta
 		if ok && rec.Show.Title != "" {
 			sh.Title, sh.Author = rec.Show.Title, rec.Show.Author
-			if rec.Show.Art != "" {
+			if sh.Art == "" {
 				sh.Art = rec.Show.Art
 			}
 		}
