@@ -193,6 +193,7 @@ func btStart() (*btProc, error) {
 	if root == "" || env == nil {
 		return nil, errors.New("Margin isn't running (no Android environment to borrow)")
 	}
+	btKillLeftovers()
 	helper := "/data/condor/marginbt"
 	if old, err := os.ReadFile(root + helper); err != nil || !bytes.Equal(old, marginbtBin) {
 		if err := os.WriteFile(root+helper, marginbtBin, 0o755); err != nil {
@@ -222,6 +223,44 @@ func btStart() (*btProc, error) {
 }
 
 func (p *btProc) send(s string) { fmt.Fprintln(p.in, s) }
+
+// btKillLeftovers ends any marginbt still running (2026-12-05: after Bluetooth was turned off and
+// on, the old helper was still there next to the new one: two stacks on one chip).
+func btKillLeftovers() {
+	for i := 0; i < 20; i++ {
+		pids := procsNamed("marginbt")
+		if len(pids) == 0 {
+			return
+		}
+		for _, pid := range pids {
+			syscall.Kill(pid, syscall.SIGKILL)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// procsNamed lists the processes whose program is called name (zombies left out).
+func procsNamed(name string) []int {
+	ents, _ := os.ReadDir("/proc")
+	var pids []int
+	for _, e := range ents {
+		pid, err := strconv.Atoi(e.Name())
+		if err != nil {
+			continue
+		}
+		b, err := os.ReadFile("/proc/" + e.Name() + "/cmdline")
+		if err != nil || len(b) == 0 {
+			continue
+		}
+		if i := bytes.IndexByte(b, 0); i >= 0 {
+			b = b[:i]
+		}
+		if base := string(b[bytes.LastIndexByte(b, '/')+1:]); base == name {
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
 
 func (p *btProc) stop() {
 	p.send("quit")
