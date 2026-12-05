@@ -86,6 +86,8 @@ static ctor_t parcelNew;
 static void_t freeData; /* Parcel::freeData: reuse the two parcels (else a little leaks a call) */
 static wptr_t token, str16, strong;
 static transact_t bpTransact;
+typedef sp (*rsb_t)(const void *);
+static rsb_t readStrong;
 static s16_t String16;
 static int ready = -1; /* -1 not tried, 0 failed, 1 ok */
 
@@ -108,10 +110,11 @@ extern "C" int btPermInit(void) {
 	void_t startThreadPool = (void_t)dlsym(binder, "_ZN7android12ProcessState15startThreadPoolEv");
 	ctxobj_t ctxObj = (ctxobj_t)dlsym(binder, "_ZN7android12ProcessState16getContextObjectERKNS_2spINS_7IBinderEEE");
 	bpTransact = (transact_t)dlsym(binder, "_ZN7android8BpBinder8transactEjRKNS_6ParcelEPS1_j");
+	readStrong = (rsb_t)dlsym(binder, "_ZNK7android6Parcel16readStrongBinderEv");
 	String16 = (s16_t)dlsym(utils, "_ZN7android8String16C1EPKc");
 	ref_t incStrong = (ref_t)dlsym(utils, "_ZNK7android7RefBase9incStrongEPKv");
 	if (!bbinderNew || !onT || !parcelNew || !token || !str16 || !strong || !writeInt32 || !procSelf ||
-		!startThreadPool || !ctxObj || !bpTransact || !String16 || !incStrong) {
+		!startThreadPool || !ctxObj || !bpTransact || !String16 || !incStrong || !readStrong) {
 		say("# permission service: a function is missing\n");
 		return -1;
 	}
@@ -164,6 +167,38 @@ extern "C" int btPermRegister(void) {
 	strong(data, &me);
 	writeInt32(data, 0); /* not for isolated processes */
 	return bpTransact(sm, 3 /* ADD_SERVICE */, data, reply, 0);
+}
+
+/* btPermPresent: servicemanager has a "permission" service (ours, or a film's marginplay's).
+ * CHECK_SERVICE (2) answers at once (GET_SERVICE waits for it). -1 = couldn't ask. */
+extern "C" int btPermPresent(void) {
+	if (btPermInit() != 0) return -1;
+	static void *data, *reply;
+	if (data && freeData) {
+		freeData(data);
+		freeData(reply);
+	} else {
+		data = calloc(1, 512), reply = calloc(1, 512);
+		parcelNew(data);
+		parcelNew(reply);
+	}
+	char ifname[16], name[16];
+	String16(ifname, "android.os.IServiceManager");
+	String16(name, "permission");
+	token(data, ifname);
+	str16(data, name);
+	if (bpTransact(sm, 2 /* CHECK_SERVICE */, data, reply, 0) != 0) return -1;
+	sp b = readStrong(reply); /* its reference is kept: one count on the same proxy, no memory */
+	return b.p != 0;
+}
+
+/* btPermEnsure registers ours only when none is there. Registering again over a live one made
+ * servicemanager "OVERRIDE" it and drop the old handle each time (tablet logcat 2026-12-05
+ * 15:16, every 5 s: "ALREADY REGISTERED, OVERRIDE", "service 'permission' died"). */
+extern "C" int btPermEnsure(void) {
+	int have = btPermPresent();
+	if (have == 1) return 0;
+	return btPermRegister();
 }
 
 extern "C" int btPermAnswered(void) { return permAnswered; }

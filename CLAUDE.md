@@ -1410,7 +1410,12 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       chip use it (hwMediaUsers); btWatchMedia (every 3 s while connected) starts mediaserver again if
       it's gone and re-routes when its pid changes. Still true: only films on the video chip (needs
       Draw With the GPU on) reach the earbuds; Margin's own aplay sound (processor films, podcasts,
-      Listen) stays on the speaker. **Verified on the tablet: see the next bridge order.**
+      Listen) stays on the speaker. **Verified 2026-12-05 15:01 (order 0002/0003 logs): "routed 0
+      (permission service 0, 3 checks answered)" then "audio ... 2" (A2DP streaming); the user
+      confirmed it works.** Follow-up: registering "permission" again every 5 s over a live one made
+      servicemanager log "ALREADY REGISTERED, OVERRIDE" + "service 'permission' died" each time
+      (it releases the old handle); now marginbt asks CHECK_SERVICE first and registers only when
+      none is there (btPermEnsure).
 - [x] **Player gestures + settings panel, Bluetooth reconnect (2026-12-05, video_gestures.go, bt_ui.go;
       user: seek bar not following the finger, brightness/volume too fast and want a vertical bar, a
       preview while sliding with the film playing on until the lift, quality/CC/codec/audio settings in
