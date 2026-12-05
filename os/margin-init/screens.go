@@ -170,7 +170,7 @@ func (c *console) tapID(id string) {
 	if id != c.confirm {
 		c.confirm = ""
 	}
-	if c.homeEditTap(id) || c.booksTap(id) || c.homeTap(id) || c.storeTap(id) || c.wordsTap(id) || c.readerTap(id) || c.somaTap(id) || c.wallTap(id) || c.appsTap(id) || c.appsSearchTap(id) || c.wifiTap(id) ||
+	if c.homeEditTap(id) || c.booksTap(id) || c.homeTap(id) || c.storeTap(id) || c.wordsTap(id) || c.readerTap(id) || c.somaTap(id) || c.wallTap(id) || c.appsTap(id) || c.appsSearchTap(id) || c.wifiTap(id) || c.btTap(id) ||
 		c.playboxTap(id) || c.browserTap(id) {
 		return
 	}

@@ -1387,7 +1387,12 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       to the earbuds. `margin-init bt scan [s]` / `bt connect <name part|address>` (also plays /root/bbb-sound.mp4
       through hwplay). **First test not run yet**: the struct layouts, the chip firmware load and the audio
       routing are all unverified; read the "# ..." lines. Margin's own sound (aplay, ffmpeg path) does not
-      go through it. Next if it works: Settings > Bluetooth pane (switch, nearby list, tap to connect).
+      go through it. **Settings > Bluetooth pane added (bt_ui.go, same day; the user expected it in Settings and
+      the first build had only the Clipboard test):** switch, nearby list (classic inquiry), tap = pair (pin 0000 /
+      SSP accepted) + A2DP connect + route; holds Android's media server while connected (hwMediaAcquire; it
+      calls btMediaStarted so the route is sent again after a restart of mediaserver). Not verified on the
+      tablet; helper lines go to init.log as "bt: ...". Known: while connected Android's idle media server
+      stalls Margin's own aplay sound (see Sound 16); Margin's ffmpeg films stay on the speaker.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
