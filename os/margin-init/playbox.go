@@ -31,30 +31,31 @@ type pbSection struct {
 }
 
 type pbUI struct {
-	view        string // "discover", "library", "addons", "settings"
-	disc        []pbSection
-	discLoading bool
-	discAt      time.Time
-	discErr     string
-	query       string // the search shown ("" = the catalogs)
-	results     []pbSection
-	searching   bool
-	searchErr   string
-	searchStop  context.CancelFunc     // cancels the search still asking when a newer one starts
-	searchMemo  map[string][]pbSection // finished searches, so typing back or repeating is instant
-	gen         int                    // bumped by each load: late answers to replaced loads are dropped: late answers to replaced loads are dropped
-	typing      bool
-	field       string // "search", "addonurl", "addonfind"
-	editing     string
-	addonURL    string
-	addonFind   string
-	sel         *pbDetail
-	items       []metaItem // the posters on the page, by button number
-	libEdit     bool
-	msg         string
-	soundTest   string
-	installing  bool // the video player (ffmpeg) is being installed
-	httpDL      map[string]*httpDownload
+	redrawQueued bool   // a redraw waits for the finger or a scroll to end (pbRedraw)
+	view         string // "discover", "library", "addons", "settings"
+	disc         []pbSection
+	discLoading  bool
+	discAt       time.Time
+	discErr      string
+	query        string // the search shown ("" = the catalogs)
+	results      []pbSection
+	searching    bool
+	searchErr    string
+	searchStop   context.CancelFunc     // cancels the search still asking when a newer one starts
+	searchMemo   map[string][]pbSection // finished searches, so typing back or repeating is instant
+	gen          int                    // bumped by each load: late answers to replaced loads are dropped: late answers to replaced loads are dropped
+	typing       bool
+	field        string // "search", "addonurl", "addonfind"
+	editing      string
+	addonURL     string
+	addonFind    string
+	sel          *pbDetail
+	items        []metaItem // the posters on the page, by button number
+	libEdit      bool
+	msg          string
+	soundTest    string
+	installing   bool // the video player (ffmpeg) is being installed
+	httpDL       map[string]*httpDownload
 }
 
 // pbDetail is a film's or series' page.
@@ -156,6 +157,21 @@ func (c *console) posterSize() (w, h, gap int) {
 // pbRedraw shows the Playbox page again if it's on screen (an answer came in). Caller holds
 // drawMu.
 func (c *console) pbRedraw() {
+	// Something arrived (a row, a feed, thumbnails) while the page is being scrolled or slid:
+	// redrawing now yanks the picture from under the finger (2026-12-05: YouTube and Podcasts
+	// scrolling glitched). Wait for the motion to end, as Books Home does.
+	if c.sc.drag || c.sc.gpuOn || c.sc.cpuOn {
+		if !c.pb.redrawQueued {
+			c.pb.redrawQueued = true
+			time.AfterFunc(300*time.Millisecond, func() {
+				drawMu.Lock()
+				defer drawMu.Unlock()
+				c.pb.redrawQueued = false
+				c.pbRedraw()
+			})
+		}
+		return
+	}
 	// While typing a search the results (and YouTube's suggestions) come in under the keyboard:
 	// draw them, then the typed text's bar again (2026-12-05: YouTube and Podcasts searches
 	// showed nothing until the keyboard closed).
