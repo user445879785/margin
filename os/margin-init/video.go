@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"golang.org/x/image/font"
+	"margin-init/fonts"
 
 	"margin-init/ui"
 )
@@ -2515,7 +2516,7 @@ func (c *console) videoOverlay() []*ovPart {
 		sp := *v.subImg
 		sp.y = H - 70 - sp.img.Rect.Dy()
 		if v.controls {
-			sp.y -= 310
+			sp.y -= 170 // just above the time and More videos capsules
 		}
 		parts = append(parts, &sp)
 	}
@@ -2570,21 +2571,40 @@ type ovKept struct {
 // subtitlePart draws a cue's lines, centred, with a dark edge.
 func (c *console) subtitlePart(text string) *ovPart {
 	W := c.s.fbW
-	face := apple().title
+	// White text with a soft shadow, no black block or heavy outline (2026-12-05, the user
+	// didn't like "the font with the black underneath"): Inter SemiBold, a thin dark rim only
+	// where the text meets a bright picture.
+	face := subtitleFace()
 	var lines []string
 	for _, l := range strings.Split(text, "\n") {
 		lines = append(lines, wrapText(face, l, W-300)...)
 	}
-	if len(lines) > 4 {
-		lines = lines[len(lines)-4:]
+	if len(lines) > 3 {
+		lines = lines[len(lines)-3:]
 	}
-	lh := face.Metrics().Height.Ceil() + 8
-	p := newOvPart(W, lh*len(lines)+20, 0, 0)
+	lh := face.Metrics().Height.Ceil() + 6
+	p := newOvPart(W, lh*len(lines)+24, 0, 0)
 	for i, l := range lines {
-		w := ui.TextWidth(face, visual(l))
-		ovText(p.img, face, (W-w)/2, 10+lh*i+face.Metrics().Ascent.Ceil(), l, true)
+		vl := visual(l)
+		w := ui.TextWidth(face, vl)
+		x, y := (W-w)/2, 10+lh*i+face.Metrics().Ascent.Ceil()
+		for _, d := range [][3]int{{0, 3, 90}, {1, 2, 70}, {-1, 2, 70}, {0, -1, 45}, {1, 0, 45}, {-1, 0, 45}} {
+			ui.DrawText(p.img, face, x+d[0], y+d[1], color.RGBA{0, 0, 0, uint8(d[2])}, vl)
+		}
+		ui.DrawText(p.img, face, x, y, ovWhite, vl)
 	}
 	return p.seal()
+}
+
+var subFace font.Face
+
+// subtitleFace is the subtitles' font: Inter SemiBold, 46 px (a little larger than a title's
+// weight would allow without looking heavy).
+func subtitleFace() font.Face {
+	if subFace == nil {
+		subFace = textFace("inter-semibold", fonts.InterSemiBold, true, 46)
+	}
+	return subFace
 }
 
 // videoRedraw draws the player again (a new overlay over the last frame). Caller holds drawMu.
