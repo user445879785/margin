@@ -1415,7 +1415,9 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       confirmed it works.** Follow-up: registering "permission" again every 5 s over a live one made
       servicemanager log "ALREADY REGISTERED, OVERRIDE" + "service 'permission' died" each time
       (it releases the old handle); now marginbt asks CHECK_SERVICE first and registers only when
-      none is there (btPermEnsure).
+      none is there (btPermEnsure); checked on the tablet 15:21 (order 0004): no more OVERRIDE lines.
+      Same log: two marginbt were running after Bluetooth was turned off and on; btStart now kills
+      any leftover marginbt first (btKillLeftovers).
 - [x] **Player gestures + settings panel, Bluetooth reconnect (2026-12-05, video_gestures.go, bt_ui.go;
       user: seek bar not following the finger, brightness/volume too fast and want a vertical bar, a
       preview while sliding with the film playing on until the lift, quality/CC/codec/audio settings in
