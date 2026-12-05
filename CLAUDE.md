@@ -1529,6 +1529,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       needs capture through Android's AudioRecord (a helper like marginplay) plus a speech
       recognizer (none on the tablet). **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
+- [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
+      to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
+      <= 40 MP), POST /upscale, the tablet enlarges it to fit 7680x4320 (portrait 4320x7680; 1080p = 4x
+      each way), saves Pictures/Margin 8K/<name>-8K.jpg (quality 92) and the phone shows + saves it
+      (GET /upscaled/<name>). Also `margin-init upscale <in> [out.jpg]`. Method (not AI: no model runs on
+      this chip): EXIF orientation applied, brightness sharpened at source size (unsharp 0.6), Lanczos-3
+      both ways, anti-ringing clamp to the 2x2 original pixels (no halos), output 4:2:0 YCbCr (~50 MB for
+      8K, not 133 MB RGBA), one at a time, FreeOSMemory after. PC 386 build: 0.43 s per 1080p->8K
+      resample (~0.8 s with decode + JPEG). Tests: upscale/upscale_test.go, upscale_send_test.go.
+      **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

@@ -46,6 +46,8 @@ func (c *console) serveBooks() {
 	mux.HandleFunc("/playbox-addon", c.playboxAddonPost)
 	mux.HandleFunc("/github-link", c.githubLinkPost)
 	mux.HandleFunc("/claude", c.claudePost)
+	mux.HandleFunc("/upscale", c.upscalePost)
+	mux.HandleFunc("/upscaled/", upscaledGet)
 	srv := &http.Server{Handler: localOnly(mux)}
 	for _, port := range []int{80, 8080} {
 		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))
@@ -356,6 +358,20 @@ input[type=url],input[type=password]{width:100%;margin-top:10px;border:0;border-
 <div class="bar"><i></i></div>
 <div id="msg"></div>
 </div>
+<div class="card" id="photo8k"><h2>Photo to 8K</h2>
+<p class="sub" style="margin-bottom:12px">Pick a photo: the tablet enlarges it to 8K (7680&times;4320, a 1080p photo grows 4 times each way) and sharpens its edges, then you save it here.</p>
+<label class="pick"><b>Choose a photo</b>JPEG, PNG or WebP
+<input id="pf" type="file" accept="image/*"></label>
+<div id="pname" style="margin:12px 0 0;color:var(--second);font-size:15px"></div>
+<button id="pgo" disabled>Make it 8K</button>
+<div class="bar" id="pbar"><i></i></div>
+<div id="pmsg" style="margin-top:12px;font-size:15px"></div>
+<div id="pres" style="display:none;margin-top:14px">
+<img id="pimg" alt="" style="width:100%;border-radius:12px;display:block">
+<a id="psave" href="#" style="display:block;margin-top:14px;text-align:center;border-radius:14px;padding:15px;background:var(--blue);color:#fff;font-weight:600;text-decoration:none">Save the 8K photo</a>
+<p class="sub" style="margin:10px 0 0;font-size:15px">On an iPhone: open it, then hold the photo and tap Save to Photos. It's also on the tablet in Pictures &rsaquo; Margin 8K.</p>
+</div>
+</div>
 <div class="card"><h2>On the tablet</h2><ul><!--BOOKS--></ul></div>
 <div class="card" id="soma"><h2>Link Soma</h2>
 <p class="sub" style="margin-bottom:12px">In Soma on this phone: Settings &rsaquo; Sync. Copy the server address and the recovery code, and paste them here. The tablet's Soma tab then stays in step with your phone and PC. <span id="sstate"><!--SOMA--></span></p>
@@ -415,6 +431,24 @@ go.onclick=function(){
       errs.map(function(e){return '<div class="err">'+e.replace(/</g,'&lt;')+'</div>'}).join('');
     if(s)setTimeout(function(){location.reload()},1500);else go.disabled=false};
   x.onerror=function(){msg.textContent='Sending failed: is the phone on the same Wi-Fi as the tablet?';msg.className='err';go.disabled=false};
+  x.send(d)};
+var pf=document.getElementById('pf'),pgo=document.getElementById('pgo'),pmsg=document.getElementById('pmsg'),
+pbar=document.getElementById('pbar'),pfill=document.querySelector('#pbar i');
+pf.onchange=function(){var p=pf.files[0];pgo.disabled=!p;document.getElementById('pname').textContent=p?p.name+' ('+(p.size/1048576).toFixed(1)+' MB)':'';pmsg.textContent=''};
+pgo.onclick=function(){
+  var d=new FormData();d.append('photo',pf.files[0]);
+  var x=new XMLHttpRequest();x.open('POST','/upscale');var t0=Date.now(),tick=null;
+  pgo.disabled=true;pbar.style.display='block';pfill.style.width='0';pmsg.textContent='Sending…';pmsg.className='';
+  document.getElementById('pres').style.display='none';
+  x.upload.onprogress=function(e){if(e.lengthComputable)pfill.style.width=(100*e.loaded/e.total)+'%'};
+  x.upload.onload=function(){t0=Date.now();tick=setInterval(function(){pmsg.textContent='The tablet is making it 8K… '+Math.round((Date.now()-t0)/1000)+' s'},500)};
+  x.onload=function(){clearInterval(tick);var r={};try{r=JSON.parse(x.responseText)}catch(e){}
+    pgo.disabled=false;pbar.style.display='none';
+    if(r.ok){pmsg.innerHTML='<span class="ok">Done: '+r.from+' &rarr; '+r.size+' in '+r.secs.toFixed(1)+' s ('+(r.bytes/1048576).toFixed(1)+' MB).</span>';
+      document.getElementById('pimg').src=r.url;document.getElementById('psave').href=r.url;
+      document.getElementById('pres').style.display='block'}
+    else{pmsg.textContent=r.error||'That didn\'t work.';pmsg.className='err'}};
+  x.onerror=function(){clearInterval(tick);pgo.disabled=false;pmsg.textContent='Is the phone on the same Wi-Fi as the tablet?';pmsg.className='err'};
   x.send(d)};
 var sl=document.getElementById('slink'),sm=document.getElementById('smsg');
 sl.onclick=function(){
