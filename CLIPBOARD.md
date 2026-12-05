@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Bluetooth: where does the sound go (start a YouTube video, then run this)
+```send
+chroot /proc/1/root /system/bin/dumpsys media.audio_policy 2>&1 | grep -iE "a2dp|output|device|Strategy" | head -40; chroot /proc/1/root /system/bin/logcat -d -v time 2>&1 | grep -iE "a2dp|AudioPolicy|AudioFlinger|bluetooth" | tail -25
+```
+
 ## Bluetooth: find Android's sound-route call
 ```send
 grep "AudioSystem" /proc/1/root/data/condor/init.log | tail -3; strings /system/lib/libmedia.so | grep -i "setDeviceConnectionState"
