@@ -79,6 +79,15 @@ func btMediaStarted() {
 	bt.Unlock()
 	if p != nil && mac != "" {
 		p.send("route " + mac)
+		// The media server's audio policy may still be starting (or an older one
+		// still answering): say it again a little later.
+		for _, d := range []time.Duration{2 * time.Second, 6 * time.Second} {
+			time.AfterFunc(d, func() {
+				if btConnected() {
+					p.send("route " + mac)
+				}
+			})
+		}
 	}
 }
 
