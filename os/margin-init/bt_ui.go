@@ -129,6 +129,37 @@ func (c *console) btTryKnown(p *btProc) {
 	}
 }
 
+// btForget removes a device: disconnected, its pairing deleted in Android's stack, out of My
+// Devices (2026-12-05, user: earbuds wouldn't connect and couldn't be deleted). Tapping it after
+// pairs it from scratch.
+func btForget(mac string) {
+	bt.Lock()
+	defer bt.Unlock()
+	p := bt.p
+	if p != nil {
+		if bt.conn == mac {
+			p.send("unroute " + mac)
+			p.send("disconnect " + mac)
+		}
+		p.send("unbond " + mac)
+	}
+	if bt.conn == mac {
+		bt.conn = ""
+	}
+	if bt.pending == mac {
+		bt.pending = ""
+	}
+	var keep []btDev
+	for _, k := range bt.known {
+		if k.mac != mac {
+			keep = append(keep, k)
+		}
+	}
+	bt.known = keep
+	delete(bt.noauto, mac)
+	bt.msg = "Forgotten. To use it again, put it in pairing mode and tap it under Other Devices."
+}
+
 // btSpeaker: the player's Sound switch is on the speaker (earbuds connected but not used).
 func btSpeaker() bool {
 	bt.Lock()
@@ -487,6 +518,14 @@ func (c *console) btTap(id string) bool {
 			p.send("scan")
 		}
 		bt.Unlock()
+	case strings.HasPrefix(id, "bt:forget:"):
+		i, _ := strconv.Atoi(strings.TrimPrefix(id, "bt:forget:"))
+		rows, nKnown := btRows(v)
+		if i < 0 || i >= nKnown {
+			break
+		}
+		btForget(rows[i].mac)
+		go btSave()
 	case strings.HasPrefix(id, "bt:dev:"):
 		i, _ := strconv.Atoi(strings.TrimPrefix(id, "bt:dev:"))
 		rows, _ := btRows(v)
@@ -577,8 +616,14 @@ func (c *console) btPane(p *page, x, y, pw int) int {
 		case i < nKnown:
 			state = "Not in range"
 		}
-		apText(img, f.body, r.Min.X+30, r.Min.Y+56, apLabel, clip(f.body, name, pw-340))
-		apTextRight(img, f.body, r.Max.X-30, r.Min.Y+56, apSecondary, state)
+		if i < nKnown { // a known device can be forgotten (then paired again from scratch)
+			fr := image.Rect(r.Max.X-170, r.Min.Y, r.Max.X, r.Max.Y)
+			apTextRight(img, f.body, fr.Max.X-30, r.Min.Y+56, apRed, "Forget")
+			btn("bt:forget:"+strconv.Itoa(i), fr)
+			r.Max.X = fr.Min.X
+		}
+		apText(img, f.body, r.Min.X+30, r.Min.Y+56, apLabel, clip(f.body, name, pw-520))
+		apTextRight(img, f.body, r.Max.X-20, r.Min.Y+56, apSecondary, state)
 		btn("bt:dev:"+strconv.Itoa(i), r)
 	}
 	inList := func(mac string) bool {

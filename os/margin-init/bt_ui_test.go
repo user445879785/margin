@@ -166,4 +166,14 @@ func TestBluetoothCallsKnownAtOnce(t *testing.T) {
 	if l := <-got; l != "unroute 11:22:33:44:55:66" {
 		t.Fatalf("disconnect: %q", l)
 	}
+	// Forget: its pairing deleted, out of My Devices.
+	drawMu.Lock()
+	c.btTap("bt:forget:0")
+	drawMu.Unlock()
+	if l := <-got; l != "unbond 11:22:33:44:55:66" {
+		t.Fatalf("forget: %q", l)
+	}
+	if v := btSnapshot(); len(v.known) != 0 {
+		t.Fatalf("still known: %+v", v.known)
+	}
 }
