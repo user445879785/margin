@@ -36,6 +36,7 @@ type ytUI struct {
 	gets      map[string]*ytGet // downloads, by video id
 	editing   bool              // the topics can be removed
 	from      string            // the view a video's page was opened from
+	pf        []string          // videos on the page to ask for ahead (youtube_prefetch.go)
 }
 
 type ytPageState struct {
@@ -235,6 +236,9 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 		apText(p.img, f.callout, pageGutter, y+40, apSecondary, note)
 		return y + 90
 	}
+	for _, v := range vs[:min(len(vs), 3)] {
+		c.yt.pf = append(c.yt.pf, v.ID)
+	}
 	gap := 26
 	band := image.Rect(0, y-10, c.s.W, y+ytCardH+130)
 	ids := make([]string, len(vs))
@@ -349,6 +353,16 @@ func (c *console) ytPage() *page {
 		return c.ytChannelPage()
 	}
 	c.ytSetup()
+	c.yt.pf = c.yt.pf[:0]
+	ytPrefetchAllowed = func() bool { // the loop's own goroutine: takes drawMu itself
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		return c.mode == modePlaybox && c.pb.view == "youtube" && c.vid == nil && c.screenOn && !c.locked
+	}
+	for _, v := range c.yt.results[:min(len(c.yt.results), 6)] { // search results first
+		c.yt.pf = append(c.yt.pf, v.ID)
+	}
+	defer func() { ytPrefetchSet(c.yt.pf) }()
 	f := apple()
 	w, mx := c.s.W, pageGutter
 	var topics []string
@@ -510,6 +524,7 @@ func (c *console) ytDownloadRows(p *page, y *int) {
 func (c *console) ytOpen(v ytVideo) {
 	st := &ytPageState{v: v, loading: true, scrollY: c.scrollY()}
 	c.yt.sel = st
+	ytUserWants(v.ID)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
@@ -732,6 +747,7 @@ func (c *console) ytChannelPage() *page {
 // ytPrepare asks YouTube for a video's addresses (in the player, off the screen's lock).
 func ytPrepare(id string) func(*videoReq) error {
 	return func(r *videoReq) error {
+		ytUserWants(id)
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
 		in, err := ytVideoInfo(ctx, id)

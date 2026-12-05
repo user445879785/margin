@@ -52,7 +52,7 @@ var ytSpeedProbe = func(ctx context.Context, f ytFormat) float64 {
 // smallest picture stream. 0 = unknown.
 func ytMeasuredSpeed(ctx context.Context, fs []ytFormat) float64 {
 	ytSpeedMu.Lock()
-	if time.Since(ytSpeedAt) < 10*time.Minute && ytSpeedBps > 0 {
+	if time.Since(ytSpeedAt) < 30*time.Minute && ytSpeedBps > 0 {
 		s := ytSpeedBps
 		ytSpeedMu.Unlock()
 		return s
