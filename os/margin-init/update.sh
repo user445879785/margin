@@ -99,15 +99,36 @@ bar 20 "building: starting"
 # early): 20% -> 95%. Anything else it prints is an error, kept for later.
 n=0
 rm -f /tmp/margin-build.out /tmp/margin-build.log
+# Every package on its own line, and every 5 s what's running (2026-12-05, the user: "it's
+# stuck, I want to see all the processes"): the last step, Margin itself + the link, takes
+# minutes on the Atom with nothing else to show.
+start=$(date +%s)
+(
+	while sleep 5; do
+		[ -f /tmp/margin-build.out ] && exit 0
+		el=$(($(date +%s) - start))
+		procs=$(ps -o pid,comm,args 2>/dev/null | awk '$2=="compile"||$2=="link"||$2=="asm"||$2=="go"{n=$NF; sub(".*/","",n); printf "%s %s  ", $2, (($2=="compile")?"":n)}' | head -c 120)
+		cpu=$(top -bn1 2>/dev/null | awk '/^CPU:/{print $2; exit}')
+		mem=$(awk '/MemAvailable/{printf "%d MB", $2/1024}' /proc/meminfo)
+		printf '\033[2m  %d:%02d  %s cpu %s  free %s\033[0m\n' $((el / 60)) $((el % 60)) "${procs:-waiting}" "${cpu:-?}" "$mem"
+	done
+) &
+ticker=$!
 { go build -v -o /tmp/margin-init.new . 2>&1; echo "exit:$?"; } | while IFS= read -r l; do
 	case $l in
 	exit:*) echo "$l" >/tmp/margin-build.out ;;
-	*" "*|*:*) echo "$l" >>/tmp/margin-build.log ;;
+	*" "*|*:*) echo "$l" >>/tmp/margin-build.log; printf '\033[33m  %s\033[0m\n' "$l" ;;
 	*)
 		n=$((n + 1)); p=$((20 + n * 75 / total)); [ $p -gt 95 ] && p=95
-		bar $p "building: $l" ;;
+		if [ "$l" = margin-init ]; then
+			printf '  %3d%%  compiling Margin itself, then linking (the longest step: minutes)\n' $p
+		else
+			printf '  %3d%%  built %s\n' $p "$l"
+		fi ;;
 	esac
 done
+kill $ticker 2>/dev/null
+printf '  done in %ds\n' $(($(date +%s) - start))
 echo
 [ "$(cat /tmp/margin-build.out 2>/dev/null)" = "exit:0" ] || { cat /tmp/margin-build.log; die "the build failed (nothing was changed)"; }
 bar 96 "built"
