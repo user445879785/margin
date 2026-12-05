@@ -10,7 +10,7 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 
 ## Bluetooth: what Android logged when the earbuds were routed
 ```send
-chroot /proc/1/root /system/bin/logcat -d -v time 2>&1 | grep -E "^12-05 15:(2[89]|3[0-4])" | grep -viE "hwcomposer|sprite|power manager" | grep -iE "audio|a2dp|policy|bluetooth|bt|route|media" | head -60
+chroot /proc/1/root /system/bin/logcat -d -v time 2>&1 | grep -E "^12-05 15:(29:[3-5]|3[0-4])" | grep -E "Audio|audio|A2DP|a2dp|DEBUG|permission" | grep -v "power manager" | head -50
 ```
 
 ## Bluetooth: where does the sound go (return, then play a video within 40 s)
