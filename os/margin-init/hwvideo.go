@@ -73,6 +73,10 @@ type hwPlayer struct {
 	poke    chan struct{}
 	wdone   chan struct{}
 	resync  atomic.Bool // controls dropped from the queue: send the whole layer again
+	remux   *hwRemux    // the sound converted (hwremux.go): positions count from base
+	base    float64
+	gen     int  // under drawMu: bumped by each restart of a converted stream (hwRemuxSeek)
+	leaving bool // under drawMu: being replaced (hwRemuxSeek): its reports are ignored
 	lines   chan string
 	exited  chan struct{}
 	notes   lineRing
@@ -217,6 +221,13 @@ func (h *hwPlayer) close() {
 				h.cmd.Process.Kill()
 			}
 			<-h.exited
+		}
+		h.qmu.Lock()
+		rx := h.remux
+		h.remux = nil
+		h.qmu.Unlock()
+		if rx != nil {
+			rx.close()
 		}
 	})
 }
@@ -396,8 +407,16 @@ var hwFormats = []struct {
 
 var hwSoundMimes = map[string]string{"aac": "audio/mp4a-latm", "mp3": "audio/mpeg", "vorbis": "audio/vorbis", "amr_nb": "audio/3gpp", "amr_wb": "audio/amr-wb"}
 
-// hwCodecsOK says why the chip can't play p ("" = it can).
+// hwCodecsOK says why the chip can't play p as it is ("" = it can).
 func hwCodecsOK(p *videoProbe) string {
+	if why := hwPictureOK(p); why != "" {
+		return why
+	}
+	return hwSoundOK(p)
+}
+
+// hwPictureOK says why the chip can't decode p's picture ("" = it can).
+func hwPictureOK(p *videoProbe) string {
 	mime := hwVideoMimes[p.videoCodec]
 	if mime == "" {
 		return "picture in " + p.videoCodec
@@ -411,6 +430,11 @@ func hwCodecsOK(p *videoProbe) string {
 	if p.w*p.h > 1920*1088 {
 		return fmt.Sprintf("picture %dx%d", p.w, p.h)
 	}
+	return ""
+}
+
+// hwSoundOK says why Android's player can't take p's container or sound ("" = it can).
+func hwSoundOK(p *videoProbe) string {
 	var sounds []string
 	for _, f := range hwFormats {
 		for _, n := range strings.Split(p.format, ",") {
@@ -437,8 +461,29 @@ func hwCodecsOK(p *videoProbe) string {
 	return ""
 }
 
-// hwEligible says why the film can't go to the chip ("" = it can). Caller holds drawMu.
+// hwEligible says why the film can't go to the chip as it is ("" = it can). Caller holds
+// drawMu.
 func (c *console) hwEligible(v *videoPlayer, p *videoProbe, audioURL string) string {
+	if why := c.hwEligibleBase(v); why != "" {
+		return why
+	}
+	if audioURL != "" {
+		return "the sound is a stream of its own"
+	}
+	return hwCodecsOK(p)
+}
+
+// hwRemuxable: the chip decodes the picture, and only the sound (its codec, its container, or
+// a stream of its own) needs ffmpeg (hwremux.go). Caller holds drawMu.
+func (c *console) hwRemuxable(v *videoPlayer, p *videoProbe) bool {
+	return hwRemuxOn && c.hwEligibleBase(v) == "" && hwPictureOK(p) == ""
+}
+
+// hwRemuxOn: films whose sound Android can't play go to the chip with the sound converted.
+var hwRemuxOn = true
+
+// hwEligibleBase: the reasons that keep any film off the chip ("" = none).
+func (c *console) hwEligibleBase(v *videoPlayer) string {
 	switch {
 	case pbSettingsNow().NoHardware:
 		return "turned off in Playbox's settings"
@@ -448,12 +493,10 @@ func (c *console) hwEligible(v *videoPlayer, p *videoProbe, audioURL string) str
 		return "Draw With the GPU is off"
 	case hwFails >= 3:
 		return "it failed 3 times since Margin started"
-	case audioURL != "":
-		return "the sound is a stream of its own"
 	case v.speed != 1:
 		return "speed " + strconv.FormatFloat(v.speed, 'g', -1, 64)
 	}
-	return hwCodecsOK(p)
+	return ""
 }
 
 // hwSource is what the helper opens: a file, or the media server's address with its scheme in
@@ -473,6 +516,15 @@ func hwSource(u string) string {
 func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool {
 	drawMu.Lock()
 	why := c.hwEligible(v, p, audioURL)
+	remux := why != "" && c.hwRemuxable(v, p)
+	if remux {
+		log.Printf("playbox: on the video chip with the sound converted (%s)", why)
+		why = ""
+	}
+	if p.duration > 0 && v.pos > p.duration-10 {
+		v.pos = 0
+	}
+	start := v.pos
 	if why == "" && c.vid == v {
 		v.msg = "Opening on the video chip…"
 		c.videoRedraw()
@@ -482,9 +534,13 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 		log.Printf("playbox: on the processor: %s", why)
 		return false
 	}
+	var rx *hwRemux
 	failed := func(err error, h *hwPlayer) bool {
 		if h != nil {
 			h.close()
+		}
+		if rx != nil {
+			rx.close()
 		}
 		hwMediaDone()
 		hwMediaIdle()
@@ -507,9 +563,19 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 		return false
 	}
 	src := hwSource(u)
+	if remux {
+		var err error
+		if rx, err = startRemux(u, audioURL, p.audio, start); err != nil {
+			return failed(err, nil)
+		}
+		src = rx.url()
+	}
 	h, err := startHW(src)
 	if err != nil {
 		return failed(err, nil)
+	}
+	if rx != nil {
+		h.remux, h.base = rx, start
 	}
 	limit := hwPrepareFile
 	if h.stream {
@@ -526,14 +592,16 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 		go func() { h.close(); hwMediaIdle() }()
 		return true
 	}
-	log.Printf("playbox: on the video chip: %s %dx%d, %s, opened in %.1f s", p.videoCodec, h.vw, h.vh, p.format, time.Since(t0).Seconds())
+	how := "as it is"
+	if rx != nil {
+		how = "sound converted to AAC"
+	}
+	log.Printf("playbox: on the video chip: %s %dx%d, %s, %s, opened in %.1f s", p.videoCodec, h.vw, h.vh, p.format, how, time.Since(t0).Seconds())
 	v.url, v.audioURL, v.probe = u, audioURL, p
-	if p.duration <= 0 && h.dur > 0 {
+	if p.duration <= 0 && h.dur > 0 && rx == nil {
 		p.duration = h.dur
 	}
-	if p.duration > 0 && v.pos > p.duration-10 {
-		v.pos = 0
-	}
+	v.pos = start
 	v.hw, v.frame, v.fw, v.fh, v.msg, v.overlay, v.ovKey = h, hwFrame, 0, 0, "", nil, ""
 	// Margin's own screen goes black under the film (the letterbox bands are it).
 	s := c.s
@@ -583,6 +651,10 @@ func (c *console) hwStart(t float64, keepPaused bool) {
 	v := c.vid
 	h := v.hw
 	if math.Abs(t-h.pos) > 0.5 || v.state == "ended" || t < 0.5 && h.pos > 1 {
+		if h.rx() != nil { // a stream can't seek: a new one from there
+			c.hwRemuxSeek(v, t, keepPaused)
+			return
+		}
 		h.send("seek %d", int(t*1000))
 	}
 	if keepPaused {
@@ -606,13 +678,13 @@ func (c *console) hwEvents(v *videoPlayer, h *hwPlayer) {
 			}
 			ms, _ := strconv.Atoi(f[0])
 			drawMu.Lock()
-			if c.vid == v && v.hw == h {
-				c.hwPos(v, float64(ms)/1000, f[1] == "1")
+			if c.vid == v && v.hw == h && !h.leaving {
+				c.hwPos(v, h.base+float64(ms)/1000, f[1] == "1")
 			}
 			drawMu.Unlock()
 		case "error":
 			drawMu.Lock()
-			if c.vid == v && v.hw == h {
+			if c.vid == v && v.hw == h && !h.leaving {
 				c.hwFallback(v, rest)
 			}
 			drawMu.Unlock()
@@ -622,7 +694,7 @@ func (c *console) hwEvents(v *videoPlayer, h *hwPlayer) {
 		}
 	}
 	drawMu.Lock()
-	if c.vid == v && v.hw == h {
+	if c.vid == v && v.hw == h && !h.leaving {
 		c.hwFallback(v, "the helper stopped ("+h.notes.last()+")")
 	}
 	drawMu.Unlock()

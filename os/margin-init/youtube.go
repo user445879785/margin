@@ -720,12 +720,18 @@ func ytPrepare(id string) func(*videoReq) error {
 		if in.Live {
 			return fmt.Errorf("live streams can't be played here yet")
 		}
-		pick, ok := pickFormats(in.Formats, 480, false)
+		// Up to 1080p H.264 when the video chip plays it (the sound, a stream of its own, is
+		// put with the picture by hwremux.go); 480p on the processor.
+		maxH, lowH := 480, 360
+		if chipReady() {
+			maxH, lowH = 1080, 480
+		}
+		pick, ok := pickFormats(in.Formats, maxH, false)
 		if !ok {
 			return fmt.Errorf("YouTube offered no picture this tablet can play")
 		}
 		r.direct, r.audioURL, r.ua = pick.video.URL, pick.audio.URL, pick.video.Headers["User-Agent"]
-		if low, ok := pickFormats(in.Formats, 360, false); ok && low.height < pick.height {
+		if low, ok := pickFormats(in.Formats, lowH, false); ok && low.height < pick.height {
 			r.lower = &low
 		}
 		r.chapters, r.subs = in.Chapters, in.Subs

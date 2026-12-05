@@ -469,10 +469,41 @@ func (s *addonStream) summary() string {
 	return strings.Join(parts, " · ")
 }
 
-// heavy: too much for the tablet's processor to decode in time (4K, HEVC, AV1).
+// heavy: too much for the tablet: 4K, HEVC, AV1 or 10-bit pictures (neither the video chip nor
+// the processor decodes them in time).
 func (s *addonStream) heavy() bool {
-	return s.quality() == "4K" || s.codec() == "HEVC" || s.codec() == "AV1"
+	t := strings.ToLower(s.text())
+	tenBit := strings.Contains(t, "10bit") || strings.Contains(t, "10-bit") || strings.Contains(t, "10 bit") || strings.Contains(t, "hi10")
+	return s.quality() == "4K" || s.codec() == "HEVC" || s.codec() == "AV1" || tenBit
 }
+
+// chipReady: films can play on the video chip (hwvideo.go): it's on in Playbox's settings and
+// Margin draws through the GPU. Then 1080p H.264 plays smoothly; on the processor 720p is the
+// most it keeps up with.
+var chipReady = func() bool {
+	return !pbSettingsNow().NoHardware && hwAvailable() && gpuEnabled()
+}
+
+// optimalRank: the quality the tablet plays best, highest first.
+func optimalRank(s *addonStream, chip bool) int {
+	if chip {
+		return map[string]int{"1080p": 4, "720p": 3, "480p": 2, "Auto": 1}[s.quality()]
+	}
+	return map[string]int{"720p": 4, "1080p": 3, "480p": 2, "Auto": 1}[s.quality()]
+}
+
+// seedTier: enough seeders to start quickly and keep up (2), few or unknown (1), none (0).
+func seedTier(s *addonStream) int {
+	switch n := s.seeders(); {
+	case n >= optimalSeeds:
+		return 2
+	case n == 0:
+		return 0
+	}
+	return 1
+}
+
+const optimalSeeds = 15
 
 // sortStreams: direct streams first, then torrents, best quality first (Playbox's order).
 func sortStreams(list []*addonStream) {
@@ -493,11 +524,12 @@ func sortStreams(list []*addonStream) {
 
 // Source orders and filters (Playbox's backlog: seeders high to low by default).
 var sourceSorts = []struct{ id, label string }{
-	{"fast", "Starts Fastest"}, {"seeders", "Seeders"}, {"quality", "Quality"}, {"size", "Smallest"}, {"tablet", "Best Here"},
+	{"optimal", "Optimal"}, {"fast", "Starts Fastest"}, {"seeders", "Seeders"}, {"quality", "Quality"}, {"size", "Smallest"},
 }
 
 // sortTorrents orders torrent sources by how.
 func sortTorrents(list []*addonStream, how string) {
+	chip := (how == "optimal" || how == "tablet") && chipReady()
 	sort.SliceStable(list, func(i, j int) bool {
 		a, b := list[i], list[j]
 		switch how {
@@ -517,12 +549,17 @@ func sortTorrents(list []*addonStream, how string) {
 			if fa, fb := fastScore(a), fastScore(b); fa != fb {
 				return fa > fb
 			}
-		case "tablet": // what plays smoothly here: not 4K or HEVC, 720p before 1080p, then seeders
+		case "optimal", "tablet":
+			// The best quality the tablet plays smoothly, from sources with enough seeders,
+			// then the most seeders (2026-12-04, user: "load the best quality my tablet can
+			// handle with best seeders").
 			if a.heavy() != b.heavy() {
 				return !a.heavy()
 			}
-			ra, rb := tabletRank(a), tabletRank(b)
-			if ra != rb {
+			if ta, tb := seedTier(a), seedTier(b); ta != tb {
+				return ta > tb
+			}
+			if ra, rb := optimalRank(a, chip), optimalRank(b, chip); ra != rb {
 				return ra > rb
 			}
 		}
@@ -536,12 +573,8 @@ func sortTorrents(list []*addonStream, how string) {
 	})
 }
 
-func tabletRank(s *addonStream) int {
-	return map[string]int{"720p": 4, "1080p": 3, "480p": 2, "Auto": 1}[s.quality()]
-}
-
-// quickPick is Quick Play's choice: a direct stream if there is one, otherwise the torrent
-// with the most seeders that the tablet can decode in time (any torrent if none can).
+// quickPick is Quick Play's choice: a direct stream if there is one, otherwise Optimal's first
+// torrent (the best quality the tablet plays, with enough seeders).
 func quickPick(streams []*addonStream) *addonStream {
 	var torrents []*addonStream
 	for _, s := range streams {
@@ -555,7 +588,7 @@ func quickPick(streams []*addonStream) *addonStream {
 	if len(torrents) == 0 {
 		return nil
 	}
-	sortTorrents(torrents, "fast")
+	sortTorrents(torrents, "optimal")
 	return torrents[0]
 }
 

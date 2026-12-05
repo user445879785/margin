@@ -30,6 +30,14 @@
  *                 width, one after the other (ES 2 can't upload part of a wider picture)
  *   7 n quads     the overlay: quads drawn over the screen, from now on; show it
  *   8             no overlay (doesn't draw: the next 4 shows the screen alone)
+ *   11 x y w h    pixels for the controls over a film (Playbox on the video chip): w x h
+ *                 RGBA premultiplied, native landscape, sent right after the command (not in
+ *                 shared memory). The first one makes the controls layer: a second layer,
+ *                 RGBA, at 0x40000003, over the film's layer (0x40000002, the media player's,
+ *                 in marginplay), with its own GL context. (2026-12-05: marginplay couldn't
+ *                 draw it: gralloc refused its buffers and its own eglInitialize crashed.)
+ *   12 x y w h    show the controls layer cropped to that rectangle (w or h 0: hide it)
+ *   13            the film has closed: hide the controls layer and free its picture
  * A quad is 16 words: kind, then floats x0 y0 x1 y1, u0 v0 u1 v1, a0 a1, mul, r g b, mix.
  *   kind 0..2   image: x y are native screen pixels, u v the image's native pixels
  *   kind 3      colour r g b, opacity a0 at y0 to a1 at y1 (native)
@@ -127,6 +135,19 @@ static int loaded[3];
 static int chunk, pageH, nChunks; /* page textures: chunk rows each, the last one shorter */
 static int alloc[MAXCHUNK];       /* which of them are on the GPU */
 static int uTsize, uSolid, uNative, uMul, uTint, uMix;
+
+/* The controls layer over a film (commands 11-13). */
+struct rect { int l, t, r, b; };
+static struct {
+	int up;          /* 1 made, -1 couldn't be made */
+	void *ctl;       /* its SurfaceControl */
+	EGLSurface surf;
+	EGLContext ctx;
+	u32 prog, tex;
+	int texOK;
+	unsigned char *buf; /* the pixels of one command */
+	int shown;
+} cl;
 
 static void verts(const float v[4][5]) {
 	glVertexAttribPointer(0, 2, 0x1406, 0, 20, &v[0][0]);
@@ -316,6 +337,9 @@ int main(int argc, char **argv) {
 	close_t closeTx = (close_t)need(gui, "_ZN7android21SurfaceComposerClient22closeGlobalTransactionEb");
 	setlayer_t setLayer = (setlayer_t)need(gui, "_ZN7android14SurfaceControl8setLayerEi");
 	show_t show = (show_t)need(gui, "_ZN7android14SurfaceControl4showEv");
+	show_t hide = (show_t)need(gui, "_ZN7android14SurfaceControl4hideEv");
+	typedef int (*setcrop_t)(void *, const rect *);
+	setcrop_t setCrop = (setcrop_t)dlsym(gui, "_ZN7android14SurfaceControl7setCropERKNS_4RectE");
 	getsurface_t getSurface = (getsurface_t)need(gui, "_ZNK7android14SurfaceControl10getSurfaceEv");
 
 	sp proc = procSelf();
@@ -487,6 +511,25 @@ int main(int argc, char **argv) {
 		readAll(hdr, 4);
 		u32 cmd = hdr[0];
 		if (cmd == 8) { nOver = 0; reply('k'); continue; }
+		if (cmd == 13) {
+			if (cl.up > 0) {
+				if (cl.shown) {
+					openTx();
+					hide(cl.ctl);
+					closeTx(false);
+					cl.shown = 0;
+				}
+				if (cl.texOK) { /* give its memory back */
+					eglMakeCurrent(dpy, cl.surf, cl.surf, cl.ctx);
+					glBindTexture(0x0DE1, cl.tex);
+					glTexImage2D(0x0DE1, 0, 0x1908, 1, 1, 0, 0x1908, 0x1401, 0);
+					eglMakeCurrent(dpy, surf, surf, ctx);
+					cl.texOK = 0;
+				}
+			}
+			reply('k');
+			continue;
+		}
 		readAll(&hdr[1], 4);
 		switch (cmd) {
 		case 1:
@@ -514,6 +557,130 @@ int main(int argc, char **argv) {
 				for (u32 i = 0; i < hdr[1]; i++) drawQuad(&q[i]);
 			}
 			if (!eglSwapBuffers(dpy, surf)) fail("eglSwapBuffers 0x%x\n", eglGetError());
+			reply('k');
+			continue;
+		}
+		case 11: case 12: {
+			u32 r3[3];
+			readAll(r3, 12);
+			int x = (int)hdr[1], y = (int)r3[0], w = (int)r3[1], h = (int)r3[2];
+			if (x < 0 || y < 0 || w < 0 || h < 0 || x + w > W || y + h > H) fail("controls: bad rectangle %d %d %d %d\n", x, y, w, h);
+			if (cmd == 12) {
+				if (w == 0 || h == 0 || cl.up <= 0) {
+					if (cl.shown) {
+						openTx();
+						hide(cl.ctl);
+						closeTx(false);
+						cl.shown = 0;
+					}
+					reply(w == 0 || h == 0 || cl.up > 0 ? 'k' : 'f');
+					continue;
+				}
+				/* Draw the controls' picture and post it, then show the part with ink. */
+				eglMakeCurrent(dpy, cl.surf, cl.surf, cl.ctx);
+				float v[16] = {-1, 1, 0, 0, 1, 1, 1, 0, -1, -1, 0, 1, 1, -1, 1, 1};
+				glBindTexture(0x0DE1, cl.tex);
+				glVertexAttribPointer(0, 2, 0x1406, 0, 16, &v[0]);
+				glVertexAttribPointer(1, 2, 0x1406, 0, 16, &v[2]);
+				glDrawArrays(5, 0, 4);
+				int ok = eglSwapBuffers(dpy, cl.surf);
+				eglMakeCurrent(dpy, surf, surf, ctx);
+				if (!ok) {
+					say("controls: eglSwapBuffers 0x%x\n", eglGetError());
+					reply('f');
+					continue;
+				}
+				rect r = {x, y, x + w, y + h};
+				openTx();
+				if (setCrop) setCrop(cl.ctl, &r);
+				if (!cl.shown) show(cl.ctl);
+				closeTx(false);
+				cl.shown = 1;
+				reply('k');
+				continue;
+			}
+			if (!cl.buf) cl.buf = (unsigned char *)malloc(size);
+			if (!cl.buf) fail("controls: no memory\n");
+			if (cl.up == 0) {
+				/* The layer, its window, its own context (an RGBA config: the screen's is RGBX),
+				   a program that shows the picture as it is, and the picture. */
+				cl.up = -1;
+				do {
+					char nm[16];
+					String8(nm, "margin-ctl");
+					sp c2 = createSurface(client, nm, W, H, 1 /* RGBA_8888 */, 0);
+					if (!c2.p) { say("controls: createSurface returned nothing\n"); break; }
+					cl.ctl = c2.p;
+					openTx();
+					setLayer(c2.p, 0x40000003); /* over the film (marginplay's, 0x40000002) */
+					hide(c2.p);
+					closeTx(false);
+					sp s2 = getSurface(c2.p);
+					void *win2 = 0;
+					for (int off = 0; s2.p && off <= 64; off += 4)
+						if (*(u32 *)((char *)s2.p + off) == 0x5f776e64) { win2 = (char *)s2.p + off; break; }
+					if (!win2) { say("controls: no ANativeWindow\n"); break; }
+					const EGLint a2[] = {0x3033, 4, 0x3040, 4, 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3021, 8, 0x3038};
+					EGLConfig cfg2;
+					EGLint n2 = 0;
+					if (!eglChooseConfig(dpy, a2, &cfg2, 1, &n2) || n2 < 1) { say("controls: no RGBA config 0x%x\n", eglGetError()); break; }
+					cl.surf = eglCreateWindowSurface(dpy, cfg2, win2, 0);
+					if (!cl.surf) { say("controls: eglCreateWindowSurface 0x%x\n", eglGetError()); break; }
+					cl.ctx = eglCreateContext(dpy, cfg2, 0, ctxAttr);
+					if (!cl.ctx || !eglMakeCurrent(dpy, cl.surf, cl.surf, cl.ctx)) { say("controls: context 0x%x\n", eglGetError()); break; }
+					const char *vs2 = "attribute vec2 p; attribute vec2 t; varying highp vec2 uv;"
+						"void main(){ uv = t; gl_Position = vec4(p, 0.0, 1.0); }";
+					const char *fs2 = "precision mediump float; uniform sampler2D img; varying highp vec2 uv;"
+						"void main(){ gl_FragColor = texture2D(img, uv); }";
+					const char *src2[2] = {vs2, fs2};
+					u32 sh3[2];
+					int good = 1;
+					for (int i = 0; i < 2; i++) {
+						sh3[i] = glCreateShader(i == 0 ? 0x8B31 : 0x8B30);
+						glShaderSource(sh3[i], 1, &src2[i], 0);
+						glCompileShader(sh3[i]);
+						int ok = 0;
+						glGetShaderiv(sh3[i], 0x8B81, &ok);
+						if (!ok) good = 0;
+					}
+					if (!good) { say("controls: shader didn't compile\n"); eglMakeCurrent(dpy, surf, surf, ctx); break; }
+					cl.prog = glCreateProgram();
+					glAttachShader(cl.prog, sh3[0]);
+					glAttachShader(cl.prog, sh3[1]);
+					glBindAttribLocation(cl.prog, 0, "p");
+					glBindAttribLocation(cl.prog, 1, "t");
+					glLinkProgram(cl.prog);
+					glUseProgram(cl.prog);
+					glUniform1i(glGetUniformLocation(cl.prog, "img"), 0);
+					glEnableVertexAttribArray(0);
+					glEnableVertexAttribArray(1);
+					glDisable(0x0BE2);
+					glViewport(0, 0, W, H);
+					glGenTextures(1, &cl.tex);
+					glBindTexture(0x0DE1, cl.tex);
+					glTexParameteri(0x0DE1, 0x2801, 0x2600);
+					glTexParameteri(0x0DE1, 0x2800, 0x2600);
+					glTexParameteri(0x0DE1, 0x2802, 0x812F);
+					glTexParameteri(0x0DE1, 0x2803, 0x812F);
+					eglMakeCurrent(dpy, surf, surf, ctx);
+					cl.up = 1;
+					say("controls layer up\n");
+				} while (0);
+			}
+			unsigned nb = (unsigned)w * h * 4;
+			if (cl.up > 0) {
+				eglMakeCurrent(dpy, cl.surf, cl.surf, cl.ctx);
+				glBindTexture(0x0DE1, cl.tex);
+				if (!cl.texOK) { /* a clear picture to start from */
+					memset(cl.buf, 0, size);
+					glTexImage2D(0x0DE1, 0, 0x1908, W, H, 0, 0x1908, 0x1401, cl.buf);
+					cl.texOK = 1;
+				}
+			}
+			readAll(cl.buf, nb);
+			if (cl.up <= 0) { reply('f'); continue; }
+			if (nb) glTexSubImage2D(0x0DE1, 0, x, y, w, h, 0x1908, 0x1401, cl.buf);
+			eglMakeCurrent(dpy, surf, surf, ctx);
 			reply('k');
 			continue;
 		}

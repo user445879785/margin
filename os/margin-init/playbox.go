@@ -110,9 +110,10 @@ type pbSettings struct {
 	Flip        bool   `json:"flipPicture,omitempty"` // the picture turned the other way up
 	Volume      int    `json:"volume"`                // percent, 0 to 150
 	Sort        string `json:"sourceSort,omitempty"`
-	SortChosen  bool   `json:"sourceSortChosen,omitempty"` // picked by hand since "Starts Fastest" came
-	SkipSilence bool   `json:"skipSilence,omitempty"`      // podcasts: quiet stretches shortened
-	NoHardware  bool   `json:"noVideoHardware,omitempty"`  // films always on the processor (hwvideo.go)
+	SortChosen  bool   `json:"sourceSortChosen,omitempty"`  // picked by hand since "Starts Fastest" came
+	SortChosen2 bool   `json:"sourceSortChosen2,omitempty"` // picked by hand since "Optimal" came (2026-12-04)
+	SkipSilence bool   `json:"skipSilence,omitempty"`       // podcasts: quiet stretches shortened
+	NoHardware  bool   `json:"noVideoHardware,omitempty"`   // films always on the processor (hwvideo.go)
 }
 
 var pbClientOnce sync.Once
@@ -380,8 +381,8 @@ func (c *console) pbOpen(it metaItem) {
 	}
 	pb.gen++
 	d := &pbDetail{item: it, from: pb.view, gen: pb.gen, sort: pbSettingsNow().Sort, limit: 12, epLimit: 30, errs: map[string]string{}}
-	if d.sort == "" || d.sort == "seeders" && !pbSettingsNow().SortChosen {
-		d.sort = "fast"
+	if d.sort == "" || d.sort == "tablet" || !pbSettingsNow().SortChosen2 { // Optimal until another is picked
+		d.sort = "optimal"
 	}
 	pb.sel = d
 	c.setScroll(modePlaybox, 0)
@@ -1951,7 +1952,7 @@ func (c *console) playboxTap(id string) bool {
 	case strings.HasPrefix(id, "pb:sort:") && d != nil:
 		d.sort = strings.TrimPrefix(id, "pb:sort:")
 		cfg := pbSettingsNow()
-		cfg.Sort, cfg.SortChosen = d.sort, true
+		cfg.Sort, cfg.SortChosen, cfg.SortChosen2 = d.sort, true, true
 		cfg.save()
 	case strings.HasPrefix(id, "pb:q:") && d != nil:
 		d.quality, d.limit = strings.TrimPrefix(id, "pb:q:"), 12
