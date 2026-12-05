@@ -160,9 +160,41 @@ func ReadBattery() (percent int, charging bool) {
 			continue
 		}
 		s, _ := os.ReadFile(filepath.Join(d, "status"))
-		return p, strings.TrimSpace(string(s)) == "Charging"
+		st := strings.TrimSpace(string(s))
+		if p == 0 && st != "Full" {
+			p = fromVoltage(d)
+		}
+		return p, st == "Charging"
 	}
 	return -1, false
+}
+
+// fromVoltage estimates the charge from the battery's voltage, for when the fuel gauge says 0
+// while the tablet runs on (2026-12-05: 0% for half an hour; the old battery's gauge is wrong).
+// A Li-ion cell: ~3.45 V empty, ~4.15 V full; 0 when the voltage can't be read.
+func fromVoltage(dir string) int {
+	b, err := os.ReadFile(filepath.Join(dir, "voltage_now"))
+	if err != nil {
+		return 0
+	}
+	uv, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || uv <= 0 {
+		return 0
+	}
+	if uv < 100000 { // some drivers give mV
+		uv *= 1000
+	}
+	return VoltagePercent(uv)
+}
+
+// VoltagePercent maps microvolts to a percent, 1-100 (0 below empty).
+func VoltagePercent(uv int) int {
+	const empty, full = 3450000, 4150000
+	if uv <= empty {
+		return 0
+	}
+	p := (uv - empty) * 100 / (full - empty)
+	return max(1, min(p, 100))
 }
 
 // String is used in logs.
