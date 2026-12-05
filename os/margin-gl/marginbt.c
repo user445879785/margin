@@ -170,7 +170,7 @@ int main() {
 	getmod = hw ? dlsym(hw, "hw_get_module") : 0;
 	if (!getmod) { EV("error no libhardware (%s)\n", dlerror()); return 1; }
 	lm = dlopen("libmedia.so", 2);
-	setConn = lm ? (setconn_t)dlsym(lm, "_ZN7android11AudioSystem24setDeviceConnectionStateE15audio_devices_t24audio_policy_dev_state_tPKc") : 0;
+	setConn = lm ? (setconn_t)dlsym(lm, "_ZN7android11AudioSystem24setDeviceConnectionStateEj24audio_policy_dev_state_tPKc") : 0;
 	EV("# AudioSystem::setDeviceConnectionState %s\n", setConn ? "found" : "MISSING");
 
 	r = getmod("bluetooth", &m);
