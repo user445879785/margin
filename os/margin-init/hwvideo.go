@@ -395,6 +395,7 @@ func hwMediaAcquire() error {
 		return errors.New("Android's media server didn't start")
 	}
 	time.Sleep(time.Second) // its services register
+	btMediaStarted()        // earbuds connected: its audio policy must hear about them again
 	return nil
 }
 

@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	_ "embed"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"strconv"
@@ -32,50 +34,15 @@ func runBT(args []string) int {
 		fmt.Fprintln(os.Stderr, "usage: margin-init bt scan [seconds] | bt connect <name part|address> [seconds]")
 		return 2
 	}
-	root := hwplayRoot()
-	env := androidEnv()
-	if root == "" || env == nil {
-		fmt.Println("bt: Margin isn't running (no Android environment to borrow)")
+	p, err := btStart()
+	if err != nil {
+		fmt.Println("bt:", err)
 		return 1
 	}
-	helper := "/data/condor/marginbt"
-	if old, err := os.ReadFile(root + helper); err != nil || !bytes.Equal(old, marginbtBin) {
-		if err := os.WriteFile(root+helper, marginbtBin, 0o755); err != nil {
-			fmt.Println("bt:", err)
-			return 1
-		}
-	}
-	cmd := exec.Command(helper)
-	cmd.Env, cmd.Dir = env, "/"
-	if root != "/" {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: root}
-	}
-	in, _ := cmd.StdinPipe()
-	out, _ := cmd.StdoutPipe()
-	cmd.Stderr = cmd.Stdout
-	if err := cmd.Start(); err != nil {
-		fmt.Println("bt: start:", err)
-		return 1
-	}
-	lines := make(chan string, 64)
-	go func() {
-		sc := bufio.NewScanner(out)
-		for sc.Scan() {
-			lines <- sc.Text()
-		}
-		close(lines)
-	}()
-	send := func(s string) { fmt.Fprintln(in, s) }
+	root, env := hwplayRoot(), androidEnv()
+	lines, send := p.lines, p.send
 	defer func() {
-		send("quit")
-		in.Close()
-		done := make(chan struct{})
-		go func() { cmd.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			cmd.Process.Kill()
-		}
+		p.stop()
 		fmt.Println("bt: helper ended")
 	}()
 
@@ -210,4 +177,60 @@ func btRouteAndPlay(env []string, root string, send func(string), mac string) bo
 	fmt.Println("bt: playing the test film (a tone) for 12 s - listen in the earbuds")
 	runHWPlay([]string{file, "12"})
 	return true
+}
+
+// btProc is a running marginbt: commands go in with send, its lines come out of lines (closed
+// when it ends). Used by the test above and by Settings > Bluetooth (bt_ui.go).
+type btProc struct {
+	cmd   *exec.Cmd
+	in    io.WriteCloser
+	lines chan string
+}
+
+func btStart() (*btProc, error) {
+	root := hwplayRoot()
+	env := androidEnv()
+	if root == "" || env == nil {
+		return nil, errors.New("Margin isn't running (no Android environment to borrow)")
+	}
+	helper := "/data/condor/marginbt"
+	if old, err := os.ReadFile(root + helper); err != nil || !bytes.Equal(old, marginbtBin) {
+		if err := os.WriteFile(root+helper, marginbtBin, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	cmd := exec.Command(helper)
+	cmd.Env, cmd.Dir = env, "/"
+	if root != "/" {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Chroot: root}
+	}
+	in, _ := cmd.StdinPipe()
+	out, _ := cmd.StdoutPipe()
+	cmd.Stderr = cmd.Stdout
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	p := &btProc{cmd: cmd, in: in, lines: make(chan string, 64)}
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			p.lines <- sc.Text()
+		}
+		close(p.lines)
+	}()
+	return p, nil
+}
+
+func (p *btProc) send(s string) { fmt.Fprintln(p.in, s) }
+
+func (p *btProc) stop() {
+	p.send("quit")
+	p.in.Close()
+	done := make(chan struct{})
+	go func() { p.cmd.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		p.cmd.Process.Kill()
+	}
 }

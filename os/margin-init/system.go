@@ -22,6 +22,7 @@ type settingsPane struct {
 
 var settingsPanes = []settingsPane{
 	{"wifi", "Wi-Fi", rgb(0x0a84ff)},
+	{"bluetooth", "Bluetooth", rgb(0x0a84ff)},
 	{"battery", "Battery", rgb(0x34c759)},
 	{"display", "Display & Brightness", rgb(0x0a84ff)},
 	{"wallpaper", "Wallpaper", rgb(0x5e5ce6)},
@@ -34,7 +35,7 @@ var settingsPanes = []settingsPane{
 
 // paneGlyph draws a pane's white symbol on its coloured square: lucide's, as Soma's are.
 func paneGlyph(img *image.RGBA, id string, cx, cy int) {
-	name := map[string]string{"wifi": "wifi", "battery": "battery-full", "display": "sun", "wallpaper": "image",
+	name := map[string]string{"wifi": "wifi", "bluetooth": "link-2", "battery": "battery-full", "display": "sun", "wallpaper": "image",
 		"sleep": "moon", "tasks": "cpu", "apps": "package", "general": "settings", "power": "power"}[id]
 	lucideIcon(img, name, cx, cy, 40, rgb(0xffffff))
 }
@@ -130,6 +131,8 @@ func (c *console) settingsPage() *page {
 	switch pane.id {
 	case "wifi":
 		y = c.wifiPane(p, x, y, pw)
+	case "bluetooth":
+		y = c.btPane(p, x, y, pw)
 	case "battery":
 		pct, charging := ui.ReadBattery()
 		rows := groupRows(img, x, y, pw, 1, 260)
