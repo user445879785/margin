@@ -16,9 +16,10 @@ import (
 // is picked, within what the tablet plays smoothly.
 
 var (
-	ytSpeedMu  sync.Mutex
-	ytSpeedBps float64   // bytes a second, last measured
-	ytSpeedAt  time.Time // when
+	ytSpeedMu   sync.Mutex
+	ytSpeedBps  float64   // bytes a second, last measured
+	ytSpeedAt   time.Time // when
+	ytSpeedBusy bool      // measuring again behind a stale value
 )
 
 // ytSpeedProbe fetches up to 1 MB of f and returns bytes a second (0 if nothing came); tests
@@ -52,12 +53,30 @@ var ytSpeedProbe = func(ctx context.Context, f ytFormat) float64 {
 // smallest picture stream. 0 = unknown.
 func ytMeasuredSpeed(ctx context.Context, fs []ytFormat) float64 {
 	ytSpeedMu.Lock()
-	if time.Since(ytSpeedAt) < 30*time.Minute && ytSpeedBps > 0 {
-		s := ytSpeedBps
-		ytSpeedMu.Unlock()
-		return s
+	s, fresh := ytSpeedBps, time.Since(ytSpeedAt) < 30*time.Minute
+	again := s > 0 && !fresh && !ytSpeedBusy
+	if again {
+		ytSpeedBusy = true
 	}
 	ytSpeedMu.Unlock()
+	if s > 0 {
+		if again { // older: used at once, measured again behind it (a tap never waits)
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				ytMeasureNow(ctx, fs)
+				ytSpeedMu.Lock()
+				ytSpeedBusy = false
+				ytSpeedMu.Unlock()
+			}()
+		}
+		return s
+	}
+	return ytMeasureNow(ctx, fs)
+}
+
+// ytMeasureNow times the first MB of fs's smallest picture stream and keeps the speed.
+func ytMeasureNow(ctx context.Context, fs []ytFormat) float64 {
 	var probe *ytFormat
 	for i := range fs {
 		f := &fs[i]

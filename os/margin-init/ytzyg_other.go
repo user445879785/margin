@@ -14,3 +14,5 @@ func ytzygWarm() {}
 func ytzygRun(context.Context, []string) ([]byte, string, int, error) {
 	return nil, "", 0, errYtzygUnreachable
 }
+
+func runYtInfo([]string) int { return 2 }

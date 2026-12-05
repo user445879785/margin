@@ -33,10 +33,10 @@ import (
 //go:embed ytzyg.py
 var ytzygPy []byte
 
-const (
-	ytzygLib  = "/usr/local/lib/margin-ytdlp" // inside Alpine: ytzyg.py + one unpacked yt-dlp
-	ytzygSock = "/run/margin-ytd.sock"
-)
+const ytzygLib = "/usr/local/lib/margin-ytdlp" // inside Alpine: ytzyg.py + one unpacked yt-dlp
+
+// ytzygSock is the warm yt-dlp's socket inside Alpine (margin-init ytinfo uses its own).
+var ytzygSock = "/run/margin-ytd.sock"
 
 var ytz struct {
 	mu      sync.Mutex
@@ -52,12 +52,28 @@ var ytz struct {
 var ytzygCmd = alpineCtxCmd
 
 // ytzygOff keeps tests (and machines without Alpine) on the plain way.
+// Lstat, not Stat: Alpine's /usr/bin/python3 may be a link with an absolute target, which
+// only resolves inside Alpine (seen 2026-12-05: the warm yt-dlp never started on the tablet
+// and nothing said why).
 var ytzygOff = func() bool {
 	if alpineRoot == "" {
+		ytzygWhy("no Alpine")
 		return true
 	}
-	_, err := os.Stat(alpineRoot + "/usr/bin/python3")
-	return err != nil
+	if _, err := os.Lstat(alpineRoot + "/usr/bin/python3"); err != nil {
+		ytzygWhy("no python3: " + err.Error())
+		return true
+	}
+	return false
+}
+
+var ytzygSaid sync.Map
+
+// ytzygWhy logs once why the warm yt-dlp isn't used.
+func ytzygWhy(why string) {
+	if _, dup := ytzygSaid.LoadOrStore(why, true); !dup {
+		log.Printf("youtube: warm yt-dlp not used: %s", why)
+	}
 }
 
 // ytzygVersion names the yt-dlp zip as it is now ("" if there's none).
@@ -86,6 +102,7 @@ func ytzygWarm() {
 func ytzygGet(ctx context.Context) bool {
 	ver := ytzygVersion()
 	if ver == "" {
+		ytzygWhy("no yt-dlp yet")
 		return false
 	}
 	ytz.mu.Lock()
@@ -95,10 +112,12 @@ func ytzygGet(ctx context.Context) bool {
 	if !ytz.started {
 		if time.Since(ytz.failed) < 5*time.Minute {
 			ytz.mu.Unlock()
+			ytzygWhy("failed to start less than 5 minutes ago")
 			return false
 		}
 		ytz.started, ytz.ver, ytz.ok = true, ver, false
 		ytz.ready = make(chan struct{})
+		log.Printf("youtube: starting the warm yt-dlp (%s)", ver)
 		go ytzygStart(ver, ytz.ready)
 	}
 	ready := ytz.ready
@@ -159,6 +178,7 @@ func ytzygStart(ver string, ready chan struct{}) {
 	cmd.SysProcAttr.Setpgid = true
 	out, err := cmd.StdoutPipe()
 	if err != nil {
+		log.Printf("youtube: warm yt-dlp: %v", err)
 		return
 	}
 	var errb strings.Builder
