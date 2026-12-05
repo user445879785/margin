@@ -9,6 +9,7 @@ import (
 // The pane's reading of the helper's lines, and its commands back (a fake helper).
 func TestBluetoothEvents(t *testing.T) {
 	c := testConsole(t)
+	btFile = t.TempDir() + "/bt.json"
 	pr, pw := io.Pipe()
 	got := make(chan string, 16)
 	go func() {
@@ -67,4 +68,43 @@ func TestBluetoothEvents(t *testing.T) {
 		t.Fatalf("state: %+v", v)
 	}
 	shot(t, c, "bluetooth")
+}
+
+func TestBluetoothAutoConnectKnown(t *testing.T) {
+	c := testConsole(t)
+	btFile = t.TempDir() + "/bt.json"
+	pr, pw := io.Pipe()
+	got := make(chan string, 16)
+	go func() {
+		buf := make([]byte, 256)
+		for {
+			n, err := pr.Read(buf)
+			if err != nil {
+				return
+			}
+			for _, l := range strings.Split(strings.TrimSpace(string(buf[:n])), "\n") {
+				got <- l
+			}
+		}
+	}()
+	p := &btProc{in: pw, lines: make(chan string)}
+	bt.Lock()
+	bt.p, bt.on, bt.devs, bt.pending, bt.conn, bt.held = p, true, nil, "", "", true
+	bt.known = []btDev{{"11:22:33:44:55:66", "Buds"}}
+	bt.noauto = nil
+	bt.Unlock()
+	defer func() { bt.Lock(); bt.p, bt.on, bt.held, bt.known, bt.pending = nil, false, false, nil, ""; bt.Unlock() }()
+
+	c.btEvent(p, "found AA:BB:CC:DD:EE:FF 0 0 Other") // not known: nothing sent
+	c.btEvent(p, "found 11:22:33:44:55:66 240404 -50 Buds")
+	if l := <-got; l != "stop" {
+		t.Fatalf("auto: %q", l)
+	}
+	if l := <-got; l != "connect 11:22:33:44:55:66" {
+		t.Fatalf("auto: %q", l)
+	}
+	rows, nKnown := btRows(btSnapshot())
+	if nKnown != 1 || len(rows) != 2 || rows[0].mac != "11:22:33:44:55:66" {
+		t.Fatalf("rows: %+v known %d", rows, nKnown)
+	}
 }
