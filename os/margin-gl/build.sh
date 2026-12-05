@@ -38,6 +38,14 @@ for p in glsf marginsf marginplay; do
   echo built $p
 done
 
+# marginbt drives Android's Bluetooth stack (bluetooth.default.so) through the C interface of
+# hardware/libhardware: plain C, same stub linking.
+clang $T -Wall -c marginbt.c -o marginbt.o
+ld.lld -m elf_i386 -o marginbt --dynamic-linker=/system/bin/linker --hash-style=sysv \
+  -z norelro --no-rosegment start.o marginbt.o stubs/libc.so stubs/libdl.so
+echo built marginbt
+cp marginbt ../margin-init/marginbt.bin
+
 # margin-init carries marginsf inside itself (go:embed) and starts it when the GPU is on.
 cp marginsf ../margin-init/marginsf.bin
 # ...and marginplay, which plays films through Android's own media player (margin-init hwplay).

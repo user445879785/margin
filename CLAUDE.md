@@ -1374,6 +1374,20 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       ~/Documents/myword.json = /root/Documents/myword.json (MYWORD_DB overrides). No trading,
       charts or market data. Known small quirks of the file: an unreadable json gives a Python error
       (nothing is overwritten); `word quit` on the command line prints the help.
+- [ ] **Bluetooth through Android's own stack (2026-12-05, os/margin-gl/marginbt.c, bt_linux.go; user:
+      "I just need to connect my Soundcore K20i earbuds")**. Findings (margin-results, Clipboard checks):
+      chip = Broadcom BCM4330 on /dev/ttyMFD0 (firmware /system/etc/firmware/bcm4330.hcd, rfkill0
+      "bcm43xx Bluetooth", bcm_bt_lpm loaded); **the kernel has NO Bluetooth stack** (no hci/l2cap/rfcomm
+      protocols or symbols; tty_hci.ko is only a raw pipe), so BlueZ can't work. But Android's userspace
+      stack is on the tablet: /system/lib/hw/bluetooth.default.so (bluedroid), audio.a2dp.default.so,
+      libbluetooth-audio.so, libbt-hci.so. marginbt (C, built by build.sh, embedded as marginbt.bin) runs
+      on Android's side like marginplay and drives libhardware's bluetooth.h by hand-written struct layouts
+      (enable, discovery, bond, A2DP connect; accepts pin 0000 / SSP) and tells AudioPolicy the A2DP device
+      is there (AudioSystem::setDeviceConnectionState) so mediaserver's sound (films on the video chip) goes
+      to the earbuds. `margin-init bt scan [s]` / `bt connect <name part|address>` (also plays /root/bbb-sound.mp4
+      through hwplay). **First test not run yet**: the struct layouts, the chip firmware load and the audio
+      routing are all unverified; read the "# ..." lines. Margin's own sound (aplay, ffmpeg path) does not
+      go through it. Next if it works: Settings > Bluetooth pane (switch, nearby list, tap to connect).
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
