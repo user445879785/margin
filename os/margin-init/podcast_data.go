@@ -488,7 +488,8 @@ func pcFeed(feed string, maxAge time.Duration) (pcFeedRec, bool, bool) {
 	if !ok {
 		pcData.do(func() { r, ok = pcData.Feeds[feed] })
 	}
-	return r, ok, !ok || time.Since(r.At) > maxAge
+	// A feed kept with no episodes (the old parser lost them all) is read again at once.
+	return r, ok, !ok || len(r.Episodes) == 0 || time.Since(r.At) > maxAge
 }
 
 // pcFetchFeed reads a feed again; followed shows keep it for the next start.
