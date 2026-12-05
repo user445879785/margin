@@ -76,6 +76,8 @@ func main() {
 			os.Exit(runHWPlay(os.Args[2:]))
 		case "bt": // margin-init bt scan | connect <name>: Bluetooth through Android's stack, a test (bt_linux.go)
 			os.Exit(runBT(os.Args[2:]))
+		case "ytinfo": // margin-init ytinfo <id>...: time opening YouTube videos as the player does (ytinfo_linux.go)
+			os.Exit(runYtInfo(os.Args[2:]))
 		case "upscale": // margin-init upscale <photo> [out.jpg]: enlarge a photo to 8K (upscale_send.go)
 			os.Exit(runUpscale(os.Args[2:]))
 		case "soma-plan": // margin-init soma-plan "Name" YYYY-MM-DD < plan: a plan project (work_plans.go)

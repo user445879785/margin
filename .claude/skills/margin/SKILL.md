@@ -91,6 +91,10 @@ questions):
 - Tell it: ONE Bash call per step (it loses track across many); busybox tools (`ls` has no
   `--time-style`, no `head` in Android's shell); never `source` a file that holds a User-Agent or
   other text with spaces; write outputs into the answer verbatim, trimmed to what matters.
+- Waiting for `update` in an order: empty the log first (`: > /tmp/margin-update.log`) or match
+  only lines written after the order started. /tmp/margin-update.log keeps the previous update's
+  "installed" line, and a wait loop that greps it moves on at once, before the new build is in
+  (bridge 0027/0029, 2026-12-05: the tests then ran on the old Margin).
 - `update` refuses when /root/margin-src has local edits ("changes that aren't on GitHub"): order a
   backup (`cp -a /root/margin-src /root/margin-local-backup-<date>`) then `update --force`.
 - One tablet build per order (minutes each). Never order anything the safety rules forbid

@@ -1552,6 +1552,14 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       `--extractor-args youtube:skip=hls` (Margin plays plain https formats only; a page with no
       playable plain format, e.g. a live stream, is asked again in full), and the warm process builds
       a YoutubeDL and the YouTube extractor once before forking. Test: TestYtInfoSkipsHLSButNotForLive.
+      Bridge 0029 (warm, by hand, skip=hls): 9.3-13.1 s, about the same as 0027. Bridge 0030: Margin's
+      own opens were 48-60 s ("ready ahead" lines), but all on builds from BEFORE the warm code (the
+      bridge orders' update wait matched an old "installed" line in /tmp/margin-update.log; the real
+      installs were 23:35 and 23:44 UTC, after which YouTube wasn't opened in Margin). Added:
+      `margin-init ytinfo <id>...` (ytinfo_linux.go: the player's own path, its own warm yt-dlp on
+      /run/margin-ytd-test.sock, prints seconds per video), log lines when the warm yt-dlp is skipped
+      or starts, Lstat for python3, and a stale internet-speed value is used at once and measured
+      again behind (a tap never waits up to 6 s for it).
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
