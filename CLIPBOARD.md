@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Install today's fixes now
+```
+update --force
+```
+
 ## Bluetooth: what Android logged when the earbuds were routed
 ```send
 chroot /proc/1/root /system/bin/logcat -d -v time AudioPolicyManagerBase:V AudioPolicyManagerALSA:V AudioPolicyService:V AudioFlinger:V AudioSystem:V *:S 2>&1 | grep -v "power manager" | grep -v "getOutput" | tail -40
