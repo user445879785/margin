@@ -154,8 +154,9 @@ func main() {
 			go c.keysLoop("mid_powerbtn")
 			go c.keysLoop("gpio-keys")
 			go c.idleLoop()
-			go c.serveBooks() // Send to Books, from a phone's browser
-			go somaLoop()     // Soma's data, in step with the PC and the phone
+			go c.serveBooks()  // Send to Books, from a phone's browser
+			go somaLoop()      // Soma's data, in step with the PC and the phone
+			go c.btAutostart() // Bluetooth back on, known devices reconnect
 			go memLog()
 			c.wantGPU()
 		}

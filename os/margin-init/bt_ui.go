@@ -1,8 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"image"
 	"log"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -26,19 +28,108 @@ var bt struct {
 	conn     string // address with the sound link up
 	held     bool   // we hold Android's media server for the sound
 	msg      string
-	redraw   bool // a redraw is already waiting
+	redraw   bool            // a redraw is already waiting
+	known    []btDev         // devices that connected before: they reconnect by themselves
+	noauto   map[string]bool // ones the user disconnected: left alone until restart or a tap
+}
+
+// btFile keeps the switch and the known devices across restarts.
+var btFile = marginHome + "/bluetooth.json"
+
+type btSaved struct {
+	On    bool        `json:"on"`
+	Known [][2]string `json:"known"`
+}
+
+func btSave() {
+	bt.Lock()
+	d := btSaved{On: bt.on}
+	for _, k := range bt.known {
+		d.Known = append(d.Known, [2]string{k.mac, k.name})
+	}
+	bt.Unlock()
+	b, _ := json.Marshal(d)
+	if err := os.WriteFile(btFile, b, 0o600); err != nil {
+		log.Printf("bt: saving: %v", err)
+	}
+}
+
+// btAutostart (at boot): put the known devices back and turn Bluetooth on if it was on.
+func (c *console) btAutostart() {
+	b, err := os.ReadFile(btFile)
+	if err != nil {
+		return
+	}
+	var d btSaved
+	if json.Unmarshal(b, &d) != nil {
+		return
+	}
+	bt.Lock()
+	for _, k := range d.Known {
+		bt.known = append(bt.known, btDev{k[0], k[1]})
+	}
+	bt.Unlock()
+	if d.On {
+		go func() {
+			time.Sleep(20 * time.Second) // let the tablet finish starting
+			c.btTurnOn()
+			// the earbuds may be switched on later: look again now and then
+			for range time.Tick(30 * time.Second) {
+				bt.Lock()
+				p := bt.p
+				if bt.on && bt.ready && !bt.scanning && bt.pending == "" && bt.conn == "" && len(bt.known) > 0 && p != nil {
+					bt.scanning = true
+					p.send("scan")
+				}
+				bt.Unlock()
+			}
+		}()
+	}
+}
+
+func btIsKnown(mac string) bool {
+	for _, k := range bt.known {
+		if k.mac == mac {
+			return true
+		}
+	}
+	return false
+}
+
+// btRows: the known devices first, then the others that were found.
+func btRows(v btView) (rows []btDev, nKnown int) {
+	for _, k := range v.known {
+		for _, d := range v.devs {
+			if d.mac == k.mac && d.name != "" {
+				k.name = d.name
+			}
+		}
+		rows = append(rows, k)
+	}
+	nKnown = len(rows)
+	for _, d := range v.devs {
+		known := false
+		for _, k := range v.known {
+			known = known || k.mac == d.mac
+		}
+		if !known {
+			rows = append(rows, d)
+		}
+	}
+	return rows, nKnown
 }
 
 type btView struct {
 	on, ready, scanning bool
 	devs                []btDev
 	pending, conn, msg  string
+	known               []btDev
 }
 
 func btSnapshot() btView {
 	bt.Lock()
 	defer bt.Unlock()
-	return btView{bt.on, bt.ready, bt.scanning, append([]btDev(nil), bt.devs...), bt.pending, bt.conn, bt.msg}
+	return btView{bt.on, bt.ready, bt.scanning, append([]btDev(nil), bt.devs...), bt.pending, bt.conn, bt.msg, append([]btDev(nil), bt.known...)}
 }
 
 // btRedrawSoon redraws Settings > Bluetooth if it's on screen (at most every 250 ms).
@@ -180,15 +271,32 @@ func (c *console) btEvent(p *btProc, line string) {
 		if name == "-" {
 			name = ""
 		}
+		seen := false
 		for i := range bt.devs {
 			if bt.devs[i].mac == mac {
 				if name != "" {
 					bt.devs[i].name = name
 				}
-				return
+				seen = true
 			}
 		}
-		bt.devs = append(bt.devs, btDev{mac, name})
+		if !seen {
+			bt.devs = append(bt.devs, btDev{mac, name})
+		}
+		if btIsKnown(mac) && bt.conn == "" && bt.pending == "" && !bt.noauto[mac] {
+			bt.pending, bt.msg = mac, "Connecting to "+name+"…"
+			p.send("stop")
+			p.send("connect " + mac)
+			go func() {
+				time.Sleep(25 * time.Second)
+				bt.Lock()
+				if bt.pending == mac && bt.conn == "" {
+					bt.pending, bt.msg = "", ""
+				}
+				bt.Unlock()
+				c.btRedrawSoon()
+			}()
+		}
 	case "bond":
 		if len(f) < 3 || f[1] != bt.pending {
 			return
@@ -207,6 +315,16 @@ func (c *console) btEvent(p *btProc, line string) {
 		switch f[2] {
 		case "2":
 			bt.conn, bt.pending, bt.msg = f[1], "", "Connected. Sound of films on the video chip goes to it."
+			if !btIsKnown(f[1]) {
+				name := ""
+				for _, d := range bt.devs {
+					if d.mac == f[1] {
+						name = d.name
+					}
+				}
+				bt.known = append(bt.known, btDev{f[1], name})
+				go btSave()
+			}
 			if !bt.held {
 				bt.held = true
 				go func() { // Android's media server must be up for the audio policy to know the device
@@ -239,6 +357,7 @@ func (c *console) btTap(id string) bool {
 		} else {
 			c.btTurnOn()
 		}
+		go func() { time.Sleep(200 * time.Millisecond); btSave() }()
 	case id == "bt:scan":
 		bt.Lock()
 		p := bt.p
@@ -249,22 +368,28 @@ func (c *console) btTap(id string) bool {
 		bt.Unlock()
 	case strings.HasPrefix(id, "bt:dev:"):
 		i, _ := strconv.Atoi(strings.TrimPrefix(id, "bt:dev:"))
-		if i < 0 || i >= len(v.devs) || v.pending != "" {
+		rows, _ := btRows(v)
+		if i < 0 || i >= len(rows) || v.pending != "" {
 			break
 		}
-		mac := v.devs[i].mac
+		mac := rows[i].mac
 		bt.Lock()
 		p := bt.p
 		if p == nil {
 			bt.Unlock()
 			break
 		}
+		if bt.noauto == nil {
+			bt.noauto = map[string]bool{}
+		}
 		if bt.conn == mac {
+			bt.noauto[mac] = true
 			bt.msg = "Disconnecting…"
 			p.send("disconnect " + mac)
 			bt.Unlock()
 			break
 		}
+		delete(bt.noauto, mac)
 		bt.pending, bt.msg = mac, "Pairing… (the device must be in pairing mode)"
 		p.send("stop")
 		p.send("bond " + mac)
@@ -313,7 +438,50 @@ func (c *console) btPane(p *page, x, y, pw int) int {
 		footer("Turn it on, put your earbuds in pairing mode and tap them in the list.")
 		return y
 	}
-	apText(img, f.caption, x+30, y+40, apSecondary, "DEVICES")
+	rowsAll, nKnown := btRows(v)
+	row := func(i int, r image.Rectangle, near bool) {
+		d := rowsAll[i]
+		name := d.name
+		if name == "" {
+			name = d.mac
+		}
+		state := ""
+		switch {
+		case d.mac == v.conn:
+			state = "Connected"
+		case d.mac == v.pending:
+			state = "Connecting…"
+		case i < nKnown && near:
+			state = "Nearby"
+		case i < nKnown:
+			state = "Not in range"
+		}
+		apText(img, f.body, r.Min.X+30, r.Min.Y+56, apLabel, clip(f.body, name, pw-340))
+		apTextRight(img, f.body, r.Max.X-30, r.Min.Y+56, apSecondary, state)
+		btn("bt:dev:"+strconv.Itoa(i), r)
+	}
+	inList := func(mac string) bool {
+		for _, d := range v.devs {
+			if d.mac == mac {
+				return true
+			}
+		}
+		return false
+	}
+	if nKnown > 0 {
+		apText(img, f.caption, x+30, y+40, apSecondary, "MY DEVICES")
+		y += 56
+		rows = groupRows(img, x, y, pw, nKnown, rh)
+		for i := 0; i < nKnown; i++ {
+			row(i, rows[i], inList(rowsAll[i].mac))
+		}
+		y += nKnown*rh + 20
+	}
+	head := "DEVICES"
+	if nKnown > 0 {
+		head = "OTHER DEVICES"
+	}
+	apText(img, f.caption, x+30, y+40, apSecondary, head)
 	label := "Scan Again"
 	if v.scanning || !v.ready {
 		label = "Searching…"
@@ -321,33 +489,19 @@ func (c *console) btPane(p *page, x, y, pw int) int {
 	apTextRight(img, f.caption, x+pw-30, y+40, apBlue, label)
 	btn("bt:scan", image.Rect(x+pw-300, y, x+pw, y+60))
 	y += 56
-	if len(v.devs) == 0 {
+	if len(rowsAll) == nKnown {
 		rows = groupRows(img, x, y, pw, 1, rh)
-		text := "No devices found"
+		text := "No other devices found"
 		if v.scanning || !v.ready {
 			text = "Looking for devices…"
 		}
 		apText(img, f.body, rows[0].Min.X+30, rows[0].Min.Y+56, apSecondary, text)
 		y += rh
 	} else {
-		n := min(len(v.devs), 12)
+		n := min(len(rowsAll)-nKnown, 12)
 		rows = groupRows(img, x, y, pw, n, rh)
 		for i := 0; i < n; i++ {
-			d, r := v.devs[i], rows[i]
-			name := d.name
-			if name == "" {
-				name = d.mac
-			}
-			state := ""
-			switch {
-			case d.mac == v.conn:
-				state = "Connected"
-			case d.mac == v.pending:
-				state = "Connecting…"
-			}
-			apText(img, f.body, r.Min.X+30, r.Min.Y+56, apLabel, clip(f.body, name, pw-340))
-			apTextRight(img, f.body, r.Max.X-30, r.Min.Y+56, apSecondary, state)
-			btn("bt:dev:"+strconv.Itoa(i), r)
+			row(nKnown+i, rows[i], true)
 		}
 		y += n * rh
 	}
