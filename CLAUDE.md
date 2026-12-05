@@ -1543,7 +1543,15 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       /var/cache/margin-yt-dlp/challenge-solver. init.log: "warm yt-dlp ready in N s", "player cache
       on". Test: ytzyg_linux_test.go (fake yt-dlp zip; runs, failures, 4 at once, cancel). Checked
       against the real yt-dlp 2026.11.23 here (--version through the socket; the cache switch exists).
-      **Not yet timed on the tablet.**
+      **Timed on the tablet (bridge 0027, after update):** first video 17.6 s (fills the player cache),
+      then 11.8, 11.6, 10.2 s (was 18-23 s idle, 40-50 s in use). Bridge 0028 breakdown of a ~10 s
+      open: ~1.5-2 s yt-dlp setting up in the child, webpage 1.3 s, tv_samsung + visionos API 1 s,
+      Node 2.4-2.8 s (the cached player is 3.97 MB), **m3u8 list ~2 s**, sorting 0.4 s.
+      `player_skip=webpage` saved only 0.8 s and warned about a missing PO token (not used);
+      `player_client=tv` alone answered UNPLAYABLE (not used). Follow-up the same day: info asks with
+      `--extractor-args youtube:skip=hls` (Margin plays plain https formats only; a page with no
+      playable plain format, e.g. a live stream, is asked again in full), and the warm process builds
+      a YoutubeDL and the YouTube extractor once before forking. Test: TestYtInfoSkipsHLSButNotForLive.
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,

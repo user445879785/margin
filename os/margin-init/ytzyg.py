@@ -29,6 +29,14 @@ try:  # the parts every YouTube run needs, loaded now rather than in each child
 except Exception:
     pass
 
+# Everything a run sets up before it reaches YouTube (network handlers, postprocessors, the
+# extractor list: ~1.5 s of each run on the Atom, bridge 0028), done once here.
+try:
+    with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as _y:
+        _y.get_info_extractor("Youtube")
+except Exception:
+    pass
+
 # Keep YouTube's player, already taken apart by the puzzle solver, in the cache between runs.
 # yt-dlp has this but ships it off ("files are large and we do not support rotation"): without
 # it Node parses the whole ~2.5 MB player for every video (~9 s of the Atom's 18-23 s, bridge

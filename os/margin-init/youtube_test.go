@@ -694,3 +694,32 @@ func TestYouTubeVideosReadyAhead(t *testing.T) {
 		t.Fatalf("the tap ran yt-dlp again: %q", watched)
 	}
 }
+
+// The page is asked without HLS lists first; a live stream (HLS only) is asked again in full.
+func TestYtInfoSkipsHLSButNotForLive(t *testing.T) {
+	playboxTestData(t)
+	var calls []string
+	runYtdlpHook = func(args []string) ([]byte, error) {
+		j := strings.Join(args, " ")
+		calls = append(calls, j)
+		live := strings.Contains(j, "live0000001")
+		switch {
+		case live && strings.Contains(j, "skip=hls"):
+			return []byte(`{"id":"live0000001","title":"L","formats":[]}`), nil
+		case live:
+			return []byte(`{"id":"live0000001","title":"L","formats":[{"format_id":"95","url":"https://x/l.m3u8","vcodec":"avc1","acodec":"mp4a","height":720,"protocol":"m3u8_native"},{"format_id":"18","url":"https://x/l","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"https"}]}`), nil
+		}
+		return []byte(`{"id":"vod","title":"V","formats":[{"format_id":"18","url":"https://x/v","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"https"}]}`), nil
+	}
+	ytInfoMu.Lock()
+	ytInfoCache = map[string]*ytInfo{}
+	ytInfoMu.Unlock()
+	if _, err := ytVideoInfo(context.Background(), "vod00000001"); err != nil || len(calls) != 1 || !strings.Contains(calls[0], "youtube:skip=hls") {
+		t.Fatalf("plain video: %v %q", err, calls)
+	}
+	calls = nil
+	in, err := ytVideoInfo(context.Background(), "live0000001")
+	if err != nil || len(calls) != 2 || strings.Contains(calls[1], "skip=hls") || len(in.Formats) != 2 {
+		t.Fatalf("live: %v %q", err, calls)
+	}
+}
