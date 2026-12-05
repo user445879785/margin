@@ -238,6 +238,9 @@ func (e *coverNotPicture) Error() string { return e.msg }
 // coverGone: err says there's no cover to have at that address, now or later (the server
 // answered "not found", or sent something that isn't a cover), unlike a network failure or
 // a server's bad moment (5xx, "too many requests"), which are tried again.
+// coverMaxBytes is the biggest picture fetched for a cover.
+const coverMaxBytes = 24 << 20
+
 func coverGone(err error) bool {
 	var np *coverNotPicture
 	if errors.As(err, &np) {
@@ -251,7 +254,9 @@ func coverGone(err error) bool {
 	return false
 }
 
-func noneFile(dir, url string) string { return filepath.Join(dir, hash(url)+".none") }
+// ".none2" since 2026-12-05: big podcast artwork was cut at 4 MB, failed to decode and was
+// wrongly noted as no picture; the old ".none" notes are ignored so it's asked for again.
+func noneFile(dir, url string) string { return filepath.Join(dir, hash(url)+".none2") }
 
 func markNone(dir, url string) {
 	os.MkdirAll(dir, 0o755)
@@ -306,10 +311,14 @@ func loadCover(dir, url string, w, h int) (*image.RGBA, error) {
 		if err != nil {
 			return nil, err
 		}
-		b, err = io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		// Podcast artwork is often 3000x3000 and over 4 MB (2026-12-05: none showed).
+		b, err = io.ReadAll(io.LimitReader(resp.Body, coverMaxBytes+1))
 		resp.Body.Close()
 		if err != nil {
 			return nil, err
+		}
+		if len(b) > coverMaxBytes {
+			return nil, fmt.Errorf("picture over %d MB", coverMaxBytes>>20) // tried again later, not "gone"
 		}
 		os.MkdirAll(dir, 0o755)
 		os.WriteFile(file, b, 0o644)

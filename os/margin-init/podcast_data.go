@@ -528,7 +528,7 @@ func pcFetchFeed(ctx context.Context, feed string) (pcFeedRec, error) {
 				keep := r
 				keep.Episodes = eps[:min(len(eps), 60)]
 				pcData.Feeds[feed] = keep
-				if sh.Art != "" {
+				if pcData.Shows[i].Art == "" { // keep Apple's smaller artwork when it was given
 					pcData.Shows[i].Art = sh.Art
 				}
 				pcData.saveLocked()

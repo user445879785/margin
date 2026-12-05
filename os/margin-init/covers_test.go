@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -153,5 +156,28 @@ func TestEpisodeThumbnailPaintedInPlace(t *testing.T) {
 	}
 	if c.pageGen != 7 || c.redrawQueued {
 		t.Fatal("the whole page was redrawn for one thumbnail")
+	}
+}
+
+// Podcast artwork over 4 MB loads (2026-12-05: it was cut at 4 MB and taken for no picture).
+func TestCoverBigPictureLoads(t *testing.T) {
+	testConsole(t)
+	src := image.NewRGBA(image.Rect(0, 0, 1500, 1500))
+	for i := range src.Pix { // noise: the PNG stays big
+		src.Pix[i] = byte(i*7919>>3) ^ byte(i>>11)
+	}
+	var buf bytes.Buffer
+	png.Encode(&buf, src)
+	if buf.Len() <= 4<<20 {
+		t.Fatalf("test picture only %d bytes", buf.Len())
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write(buf.Bytes()) }))
+	defer srv.Close()
+	old := webClient
+	webClient = func() *http.Client { return srv.Client() }
+	defer func() { webClient = old }()
+	img, err := loadCover(t.TempDir(), srv.URL+"/art.png", 100, 100)
+	if err != nil || img == nil {
+		t.Fatalf("%d-byte picture: %v", buf.Len(), err)
 	}
 }
