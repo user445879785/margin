@@ -1417,7 +1417,10 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       (it releases the old handle); now marginbt asks CHECK_SERVICE first and registers only when
       none is there (btPermEnsure); checked on the tablet 15:21 (order 0004): no more OVERRIDE lines.
       Same log: two marginbt were running after Bluetooth was turned off and on; btStart now kills
-      any leftover marginbt first (btKillLeftovers).
+      any leftover marginbt first (btKillLeftovers). Order 0005 (15:29) confirmed it: 2-3 marginbt at once
+      after Margin restarted ("failed to setup /data/misc/bluedroid/.a2dp_ctrl"), earbuds never
+      reached a2dp 2. Settings > Bluetooth: "Forget" on each My Devices row (btForget: unbond, out of
+      known).
 - [x] **Player gestures + settings panel, Bluetooth reconnect (2026-12-05, video_gestures.go, bt_ui.go;
       user: seek bar not following the finger, brightness/volume too fast and want a vertical bar, a
       preview while sliding with the film playing on until the lift, quality/CC/codec/audio settings in
