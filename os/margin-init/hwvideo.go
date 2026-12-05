@@ -545,6 +545,8 @@ var hwRemuxOn = true
 // hwEligibleBase: the reasons that keep any film off the chip ("" = none).
 func (c *console) hwEligibleBase(v *videoPlayer) string {
 	switch {
+	case v.req.noHW:
+		return "the processor was picked in the player's settings"
 	case pbSettingsNow().NoHardware && !btConnected():
 		return "turned off in Playbox's settings"
 	case !hwAvailable():

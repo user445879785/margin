@@ -64,6 +64,7 @@ type videoReq struct {
 	lower     *ytPick                // a smaller picture to fall back on if this one can't keep up
 	prepare   func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
 	ytWant    int                    // YouTube: the picture height asked for (0: the best that plays smoothly)
+	noHW      bool                   // the player's settings asked for the processor (not the video chip)
 	ytHeight  int                    // YouTube: the height playing
 	ytHeights []int                  // YouTube: the heights it has, best first
 	speed     float64                // the speed to start at (0 = 1x)
@@ -146,8 +147,14 @@ type videoPlayer struct {
 	pauseNext             bool      // show the next frame, then pause (a seek while paused)
 	hw                    *hwPlayer // the film is on the video chip (hwvideo.go)
 	overlay               []*ovPart
-	ovKey                 string // what the overlay shows (videoOverlayKey): same key = the same parts
-	ovBuilds              int    // overlays drawn, for the frame log
+	ovKey                 string   // what the overlay shows (videoOverlayKey): same key = the same parts
+	ovBuilds              int      // overlays drawn, for the frame log
+	gest                  frameJob // a finger's slide (timeline, brightness, volume), drawn once a frame
+	bar                   string   // "bright" or "volume": the vertical bar on show (video_gestures.go)
+	barVal                int
+	barUntil              time.Time
+	menuOpen              bool         // the ⚙ settings panel (video_gestures.go)
+	prev                  videoPreview // the timeline's preview pictures (video_gestures.go)
 }
 
 type videoTouch struct {
@@ -1621,11 +1628,14 @@ func (c *console) videoTicker(v *videoPlayer) {
 				// The next frame at the panel's next refresh; a slow frame leaves the touches
 				// as much time again before the next.
 				wait, vsync = max(time.Since(t0)-8*time.Millisecond, 0), true
-			case v.controls && v.state == "playing" && time.Now().After(v.ctlUntil) && !v.touch.down:
+			case v.controls && v.state == "playing" && time.Now().After(v.ctlUntil) && !v.touch.down && !v.menuOpen && !v.qualityOpen:
 				v.controls = false
 				c.videoRedraw()
 			case v.hud != "" && time.Now().After(v.hudUntil):
 				v.hud = ""
+				c.videoRedraw()
+			case v.bar != "" && time.Now().After(v.barUntil) && !v.touch.down:
+				v.bar = ""
 				c.videoRedraw()
 			}
 			drawMu.Unlock()
@@ -1752,10 +1762,17 @@ func (c *console) videoSeek(t float64) {
 		t = min(t, v.probe.duration-1)
 	}
 	t = max(t, 0)
+	if videoSeekHook != nil {
+		videoSeekHook(t)
+		return
+	}
 	v.restarts = 0
 	c.videoStart(t, v.state == "paused")
 	v.ctlUntil = time.Now().Add(ctlShowFor)
 }
+
+// videoSeekHook, in tests, takes a seek instead of doing it.
+var videoSeekHook func(float64)
 
 // videoRestart starts the film again where it is (after a change of speed or picture),
 // paused if it was. Caller holds drawMu.
@@ -1834,6 +1851,9 @@ func (c *console) videoTap(id string) {
 			return
 		}
 		c.videoRedraw()
+		return
+	}
+	if c.videoMenuTap(id) {
 		return
 	}
 	switch id {
@@ -1932,43 +1952,54 @@ func (c *console) videoTouch(p TouchPoint) {
 	case p.Down:
 		*t = videoTouch{down: true, x0: x, y0: y, x: x, y: y, slot: p.Slot, lastTapAt: t.lastTapAt, lastTapX: t.lastTapX}
 		t.startBrightness, t.startVolume = c.cfg.Brightness, pbSettingsNow().Volume
-		if v.controls && v.probe != nil && v.probe.duration > 0 {
-			if tr := c.videoTrack(); (image.Point{x, y}).In(tr.Inset(-40)) {
+		if v.controls && !v.menuOpen && !v.qualityOpen && v.probe != nil && v.probe.duration > 0 {
+			// The whole timeline band answers (the line itself is thin), from the first touch.
+			if tr := c.videoTrack(); (image.Point{x, y}).In(image.Rect(tr.Min.X-60, tr.Min.Y-70, tr.Max.X+60, H)) {
 				t.kind, t.scrubbing = "scrub", true
 				v.scrub = c.trackTime(x)
-				c.videoRedraw()
+				c.videoWantPreview(v, v.scrub)
+				c.onFrame(&v.gest, func() { c.videoGestureFrame("scrub") })
 			}
 		}
 	case p.Moved && t.down:
 		t.x, t.y = x, y
 		dx, dy := x-t.x0, y-t.y0
+		if t.kind == "scrub" { // follows the finger from the first pixel (no slop)
+			t.moved = t.moved || abs(dx) >= 6
+			v.scrub = c.trackTime(x)
+			v.ctlUntil = time.Now().Add(ctlShowFor)
+			c.videoWantPreview(v, v.scrub)
+			c.onFrame(&v.gest, func() { c.videoGestureFrame("scrub") })
+			return
+		}
 		if !t.moved && abs(dx) < 24 && abs(dy) < 24 {
 			return
 		}
-		t.moved = true
-		switch {
-		case t.kind == "scrub":
-			v.scrub = c.trackTime(x)
-			v.ctlUntil = time.Now().Add(ctlShowFor)
-			c.videoRedraw()
-		case t.kind == "" && !pbSettingsNow().NoGestures && abs(dy) > abs(dx):
-			if t.x0 < W/2 {
-				t.kind = "bright"
-			} else {
-				t.kind = "volume"
+		if !t.moved {
+			t.moved = true
+			if t.kind == "" && !pbSettingsNow().NoGestures && !v.menuOpen && !v.qualityOpen && abs(dy) > abs(dx) {
+				if t.x0 < W/2 {
+					t.kind = "bright"
+				} else {
+					t.kind = "volume"
+				}
 			}
+			// Count from where the slop ended: no jump when the bar appears.
+			t.y0, dy = y, 0
 		}
+		// The whole height of the screen is the whole range (2026-12-05, user: the bars moved
+		// much more than the finger): 100 points a screen.
 		switch t.kind {
 		case "bright":
-			b := min(max(t.startBrightness-dy*100/(H*2/3), 5), 100)
+			b := min(max(t.startBrightness-dy*100/H, 5), 100)
 			if b != c.cfg.Brightness {
 				c.cfg.Brightness = b
 				setBacklight(b)
 			}
-			v.hud, v.hudUntil = fmt.Sprintf("☀ %d%%", b), time.Now().Add(800*time.Millisecond)
-			c.videoRedraw()
+			v.bar, v.barVal, v.barUntil = "bright", b, time.Now().Add(900*time.Millisecond)
+			c.onFrame(&v.gest, func() { c.videoGestureFrame("bar") })
 		case "volume":
-			vol := min(max(t.startVolume-dy*150/(H*2/3), 0), 150)
+			vol := min(max(t.startVolume-dy*100/H, 0), 150)
 			cfg := pbSettingsNow()
 			if vol != cfg.Volume {
 				cfg.Volume = vol
@@ -1979,16 +2010,18 @@ func (c *console) videoTouch(p TouchPoint) {
 					v.hw.send("vol %d", min(vol, 100)*10)
 				}
 			}
-			v.hud, v.hudUntil = fmt.Sprintf("Volume %d%%", vol), time.Now().Add(800*time.Millisecond)
-			c.videoRedraw()
+			v.bar, v.barVal, v.barUntil = "volume", vol, time.Now().Add(900*time.Millisecond)
+			c.onFrame(&v.gest, func() { c.videoGestureFrame("bar") })
 		}
 	case p.Up && t.down:
 		t.down = false
+		v.gest.drop()
 		switch {
 		case t.kind == "scrub":
+			// The film played on while the finger slid; it goes to the new place now.
 			at := v.scrub
 			v.scrub = -1
-			if t.moved || at >= 0 {
+			if at >= 0 {
 				c.videoSeek(at)
 			}
 			c.videoRedraw()
@@ -2002,8 +2035,19 @@ func (c *console) videoTouch(p TouchPoint) {
 		case t.moved:
 			return
 		}
-		// A tap: a control, or the controls shown/hidden. With the quality list open, only its
-		// rows (and its pill) answer; anywhere else closes it.
+		// A tap: a control, or the controls shown/hidden. With the settings panel open, only its
+		// rows (and its pill) answer; anywhere else closes it. The quality list the same.
+		if v.menuOpen {
+			for _, b := range v.buttons {
+				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:m:") || b.id == "v:menu") {
+					c.videoTap(b.id)
+					return
+				}
+			}
+			v.menuOpen = false
+			c.videoRedraw()
+			return
+		}
 		if v.qualityOpen {
 			for _, b := range v.buttons {
 				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:q:") || b.id == "v:quality") {
@@ -2161,7 +2205,7 @@ func (c *console) videoOverlay() []*ovPart {
 	loading := v.frame == nil
 	if loading || v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed" {
 		// The top: close, the title; CC, speed, turn, on the right. Kept while its labels stay.
-		topKey := fmt.Sprint(v.req.title, loading, len(v.req.chapters) > 1, v.hw == nil, v.light, v.speed, v.subLangs, v.subLang, c.videoQualityLabel())
+		topKey := fmt.Sprint(loading, v.req.title, loading, len(v.req.chapters) > 1, v.hw == nil, v.light, v.speed, v.subLangs, v.subLang, c.videoQualityLabel())
 		parts = append(parts, c.ovKeep("top", topKey, func(add func(string, image.Rectangle)) *ovPart {
 			top := newOvPart(W, 170, 0, 0)
 			ovCircle(top.img, 100, 90, 50, ovGlass)
@@ -2180,6 +2224,9 @@ func (c *console) videoOverlay() []*ovPart {
 				ovTextCenter(top.img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, label)
 				add(id, r.Inset(-10))
 				rx -= w + 20
+			}
+			if !loading {
+				pill("v:menu", "⚙")
 			}
 			pill("v:flip", "⟲")
 			if !loading && len(v.req.chapters) > 1 {
@@ -2337,6 +2384,7 @@ func (c *console) videoOverlay() []*ovPart {
 	if q := c.videoQualityParts(); q != nil {
 		parts = append(parts, q...)
 	}
+	parts = append(parts, c.videoGestureParts()...)
 	return parts
 }
 
@@ -2431,7 +2479,7 @@ func (c *console) videoOverlayKey() string {
 	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
 		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, v.pos),
-		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel())
+		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + c.videoGestureKey()
 }
 
 // videoRecompose puts landscape rows y0..y1-1 together again (the frame, black around it, and

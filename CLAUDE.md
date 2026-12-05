@@ -1411,6 +1411,24 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       it's gone and re-routes when its pid changes. Still true: only films on the video chip (needs
       Draw With the GPU on) reach the earbuds; Margin's own aplay sound (processor films, podcasts,
       Listen) stays on the speaker. **Verified on the tablet: see the next bridge order.**
+- [x] **Player gestures + settings panel, Bluetooth reconnect (2026-12-05, video_gestures.go, bt_ui.go;
+      user: seek bar not following the finger, brightness/volume too fast and want a vertical bar, a
+      preview while sliding with the film playing on until the lift, quality/CC/codec/audio settings in
+      the player, earbuds ↔ speaker, reconnect after restart).** Timeline: the whole bottom band grabs,
+      no slop, moves only record the finger and videoGestureFrame redraws the band's rows once a frame
+      (frameJob v.gest); the film plays on, videoSeek only at the lift (videoSeekHook in tests).
+      Preview: previewGrab = ffmpeg -skip_frame nokey -ss t, one 320 px picture per ~1% of the film
+      (previewStep), one fetch at a time, the finger's latest stretch wins. Brightness/volume: a whole
+      screen height = 100 points, counted from where the slop ended; iOS-style vertical capsule
+      (v.bar, hidden 0.9 s after). ⚙ pill → panel (videoMenuRows): Quality (opens the list), Subtitles
+      (cycles), Speed, Sound (Earbuds/Speaker when earbuds are connected and the film is on the chip:
+      btSetSpeaker = marginbt unroute/route), Decoding (chip ↔ processor, reopens from where it is:
+      req.noHW), Picture, and info rows Video/Audio/Container. Bluetooth: known devices are called
+      directly (btTryKnown) when the chip comes on and every 20 s (earbuds out of pairing mode never
+      show in a scan, so scan-then-connect never reconnected them), whether or not Bluetooth was on at
+      start; a disconnect or turning off unroutes (sound back on the speaker). init.log at start:
+      "bt: at start: switch X, N known devices". Tests: video_gestures_test.go,
+      TestBluetoothCallsKnownAtOnce. **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

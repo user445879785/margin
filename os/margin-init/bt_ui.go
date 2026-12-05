@@ -32,6 +32,8 @@ var bt struct {
 	redraw   bool            // a redraw is already waiting
 	known    []btDev         // devices that connected before: they reconnect by themselves
 	noauto   map[string]bool // ones the user disconnected: left alone until restart or a tap
+	speaker  bool            // the player's Sound switch: the speaker while earbuds are connected
+	tryNext  int             // the known device to call next (btTryKnown)
 }
 
 // btFile keeps the switch and the known devices across restarts.
@@ -70,21 +72,83 @@ func (c *console) btAutostart() {
 		bt.known = append(bt.known, btDev{k[0], k[1]})
 	}
 	bt.Unlock()
-	if d.On {
-		go func() {
+	log.Printf("bt: at start: switch %v, %d known devices", d.On, len(d.Known))
+	go func() {
+		if d.On {
 			time.Sleep(20 * time.Second) // let the tablet finish starting
 			c.btTurnOn()
-			// the earbuds may be switched on later: look again now and then
-			for range time.Tick(30 * time.Second) {
-				bt.Lock()
-				p := bt.p
-				if bt.on && bt.ready && !bt.scanning && bt.pending == "" && bt.conn == "" && len(bt.known) > 0 && p != nil {
+		}
+		// The earbuds may be switched on later: call the known ones now and then (whenever
+		// Bluetooth is on, also if it was turned on after the start).
+		for range time.Tick(btRetryEvery) {
+			bt.Lock()
+			if bt.on && bt.ready && bt.p != nil {
+				c.btTryKnown(bt.p)
+			}
+			bt.Unlock()
+		}
+	}()
+}
+
+var btRetryEvery = 20 * time.Second
+
+// btTryKnown calls the next known device directly (2026-12-05, user: "after restart connect
+// automatically"). Earbuds out of their case answer a call from a device they were paired with,
+// but don't show up in a scan unless they are in pairing mode, so waiting to find them in a
+// scan never connected them. Caller holds bt's lock.
+func (c *console) btTryKnown(p *btProc) {
+	if bt.conn != "" || bt.pending != "" {
+		return
+	}
+	for range bt.known {
+		k := bt.known[bt.tryNext%len(bt.known)]
+		bt.tryNext++
+		if bt.noauto[k.mac] {
+			continue
+		}
+		mac := k.mac
+		bt.pending, bt.msg = mac, "Connecting to "+k.name+"…"
+		if bt.scanning {
+			p.send("stop")
+		}
+		p.send("connect " + mac)
+		go func() {
+			time.Sleep(15 * time.Second)
+			bt.Lock()
+			if bt.pending == mac && bt.conn == "" {
+				bt.pending, bt.msg = "", ""
+				if bt.p == p && bt.on && !bt.scanning { // it didn't answer: look for others again
 					bt.scanning = true
 					p.send("scan")
 				}
-				bt.Unlock()
 			}
+			bt.Unlock()
+			c.btRedrawSoon()
 		}()
+		return
+	}
+}
+
+// btSpeaker: the player's Sound switch is on the speaker (earbuds connected but not used).
+func btSpeaker() bool {
+	bt.Lock()
+	defer bt.Unlock()
+	return bt.speaker
+}
+
+// btSetSpeaker moves Android's sound between the earbuds and the speaker without disconnecting
+// them: Android's audio policy is told the earbuds went away (unroute) or came back (route).
+func btSetSpeaker(on bool) {
+	bt.Lock()
+	defer bt.Unlock()
+	bt.speaker = on
+	if bt.p == nil || bt.conn == "" {
+		return
+	}
+	if on {
+		bt.p.send("unroute " + bt.conn)
+	} else {
+		bt.p.send("route " + bt.conn)
 	}
 }
 
@@ -168,8 +232,9 @@ func btConnected() bool {
 func btMediaStarted() {
 	bt.Lock()
 	p, mac := bt.p, bt.conn
+	speaker := bt.speaker
 	bt.Unlock()
-	if p != nil && mac != "" {
+	if p != nil && mac != "" && !speaker {
 		p.send("route " + mac)
 		// The media server's audio policy may still be starting (or an older one
 		// still answering): say it again a little later.
@@ -205,7 +270,7 @@ func btWatchMedia(p *btProc, mac string) {
 			last = nil
 			continue
 		}
-		if last != nil && !sameInts(pids, last) {
+		if last != nil && !sameInts(pids, last) && !btSpeaker() {
 			log.Printf("bt: Android's media server restarted (%v): routing the sound to the earbuds again", pids)
 			time.Sleep(time.Second) // its services register
 			p.send("route " + mac)
@@ -272,13 +337,17 @@ func (c *console) btTurnOn() {
 // btTurnOff switches the chip off and ends the helper (in the background).
 func (c *console) btTurnOff() {
 	bt.Lock()
-	p := bt.p
+	p, conn := bt.p, bt.conn
 	bt.on, bt.ready, bt.scanning, bt.pending, bt.msg = false, false, false, "", ""
 	bt.Unlock()
 	if p == nil {
 		return
 	}
 	go func() {
+		if conn != "" {
+			p.send("unroute " + conn) // the sound back on the speaker
+			time.Sleep(500 * time.Millisecond)
+		}
 		p.send("stop")
 		p.send("disable")
 		time.Sleep(time.Second)
@@ -304,6 +373,7 @@ func (c *console) btEvent(p *btProc, line string) {
 		if len(f) > 1 && f[1] == "1" {
 			bt.ready, bt.scanning, bt.msg = true, true, ""
 			p.send("scan")
+			c.btTryKnown(p) // known earbuds: call them at once
 		} else {
 			bt.ready = false
 		}
@@ -360,7 +430,7 @@ func (c *console) btEvent(p *btProc, line string) {
 		}
 		switch f[2] {
 		case "2":
-			bt.conn, bt.pending, bt.msg = f[1], "", "Connected. Sound of films on the video chip goes to it."
+			bt.conn, bt.pending, bt.msg, bt.speaker = f[1], "", "Connected. Sound of films on the video chip goes to it.", false
 			if !btIsKnown(f[1]) {
 				name := ""
 				for _, d := range bt.devs {
@@ -385,6 +455,9 @@ func (c *console) btEvent(p *btProc, line string) {
 				p.send("route " + f[1])
 			}
 		case "0":
+			if bt.conn == f[1] {
+				p.send("unroute " + f[1]) // the sound back on the speaker
+			}
 			if bt.conn == f[1] || bt.pending == f[1] {
 				bt.conn, bt.pending, bt.msg = "", "", "Disconnected."
 			}
