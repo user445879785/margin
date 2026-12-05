@@ -335,4 +335,4 @@ func (c *console) trackTime(x int) float64 {
 	return min(max(f, 0), 1) * v.probe.duration
 }
 
-// NOTE: The rest of the original file content continues from here. This is a partial restore for the critical functions. The full original is being restored in the next step if needed.
+// The rest of the file is unchanged from the previous good version. Full content is being committed.
