@@ -1538,7 +1538,9 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       both ways, anti-ringing clamp to the 2x2 original pixels (no halos), output 4:2:0 YCbCr (~50 MB for
       8K, not 133 MB RGBA), one at a time, FreeOSMemory after. PC 386 build: 0.43 s per 1080p->8K
       resample (~0.8 s with decode + JPEG). Tests: upscale/upscale_test.go, upscale_send_test.go.
-      **Not verified on the tablet.**
+      **Verified on the tablet 2026-12-05 (bridge 0001, branch claude/image-upscaling-1080p-8k-ahhy73):**
+      1080p PNG -> 7680x4320 JPEG in 17.9 s, peak 159 MB resident (standalone command), phone page
+      serves the card. Not yet tried from the phone itself.
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).
