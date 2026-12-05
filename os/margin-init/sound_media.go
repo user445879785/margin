@@ -69,6 +69,12 @@ func stopMediaServer() {
 // (Clipboard Sound 16): with the server stopped the tone plays to the end. Margin uses nothing
 // from the server (no Android apps run).
 func stopAndroidMedia() {
+	if hwMediaUsers.Load() > 0 {
+		// Bluetooth earbuds (or a film on the video chip) need it: their sound goes through it.
+		// Not stopped, and tried again next time (2026-12-05: stopping it here dropped the
+		// earbuds' route, so YouTube played on the speaker).
+		return
+	}
 	mediaStopOnce.Do(func() {
 		if len(mediaServerPids()) == 0 {
 			return

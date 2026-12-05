@@ -70,6 +70,8 @@ func resetSoundChip() {
 		base := filepath.Base(name)
 		log.Printf("playbox: the sound chip is held by %s (pid %d)", name, pid)
 		switch {
+		case base == "mediaserver" && hwMediaUsers.Load() > 0:
+			log.Printf("playbox: left Android's media server running (earbuds or the video chip use it)")
 		case base == "mediaserver":
 			stopMediaServer()
 		case strings.Contains(base, "aplay"):

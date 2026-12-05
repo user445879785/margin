@@ -5,6 +5,7 @@ import (
 	"image"
 	"log"
 	"os"
+	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
@@ -182,6 +183,51 @@ func btMediaStarted() {
 	}
 }
 
+// btWatchMedia keeps Android's media server running while the earbuds are connected and routes
+// the sound to them again whenever a new one starts (it forgets the earbuds when it restarts:
+// 2026-12-05, the tablet's logcat showed it dying and coming back with the speaker only).
+func btWatchMedia(p *btProc, mac string) {
+	var last []int
+	for {
+		time.Sleep(btWatchEvery)
+		bt.Lock()
+		still := bt.p == p && bt.conn == mac
+		bt.Unlock()
+		if !still {
+			return
+		}
+		pids := mediaServerPids()
+		if len(pids) == 0 {
+			log.Printf("bt: Android's media server is gone: starting it again for the earbuds")
+			if _, err := os.Stat(androidSetprop); err == nil {
+				exec.Command(androidSetprop, "ctl.start", "media").Run()
+			}
+			last = nil
+			continue
+		}
+		if last != nil && !sameInts(pids, last) {
+			log.Printf("bt: Android's media server restarted (%v): routing the sound to the earbuds again", pids)
+			time.Sleep(time.Second) // its services register
+			p.send("route " + mac)
+		}
+		last = pids
+	}
+}
+
+var btWatchEvery = 3 * time.Second
+
+func sameInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
 // btTurnOn starts the helper and the chip. Called from a tap (drawMu held): all slow work is in
 // the goroutine.
 func (c *console) btTurnOn() {
@@ -327,11 +373,13 @@ func (c *console) btEvent(p *btProc, line string) {
 			}
 			if !bt.held {
 				bt.held = true
+				mac := f[1]
 				go func() { // Android's media server must be up for the audio policy to know the device
 					if err := hwMediaAcquire(); err != nil {
 						log.Printf("bt: media server: %v", err)
 					}
-					p.send("route " + f[1])
+					p.send("route " + mac)
+					btWatchMedia(p, mac)
 				}()
 			} else {
 				p.send("route " + f[1])
