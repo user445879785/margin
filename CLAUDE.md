@@ -1393,6 +1393,7 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       calls btMediaStarted so the route is sent again after a restart of mediaserver). Not verified on the
       tablet; helper lines go to init.log as "bt: ...". Known: while connected Android's idle media server
       stalls Margin's own aplay sound (see Sound 16); Margin's ffmpeg films stay on the speaker.
+- [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 
 **What's next: `docs/MARGIN-BACKLOG.md`** (the user's 20 answers of 2026-11-01, in batches).

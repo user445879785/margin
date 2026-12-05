@@ -646,7 +646,13 @@ func (c *console) brStartPage(p *page, y int) {
 	w, mx := c.s.W, pageGutter
 	apText(img, f.largeTitle, mx, y+110, apLabel, "Browser")
 	apText(img, f.callout, mx, y+160, apSecondary, "Type a website or a search in the bar above.")
-	y += 220
+	y += 200
+	pr := image.Rect(mx, y, w-mx, y+130)
+	ui.RoundRect(img, pr, radiusCard, rgb(0xe60023))
+	apText(img, f.title, pr.Min.X+40, pr.Min.Y+62, rgb(0xffffff), "Pinterest")
+	apText(img, f.caption, pr.Min.X+40, pr.Min.Y+102, rgb(0xffffff), "Open pinterest.com")
+	p.buttons = append(p.buttons, button{"br:pinterest", pr})
+	y += 170
 	apText(img, f.title, mx, y+40, apLabel, "Favourites")
 	y += 70
 	favs := c.br.saved.Favorites
@@ -796,6 +802,8 @@ func (c *console) browserTap(id string) bool {
 			br.typing, br.field, br.editing, c.fieldBack = true, "url", cur, 0
 		}
 		c.skb.visible = true
+	case id == "br:pinterest":
+		c.brGo("https://www.pinterest.com/")
 	case id == "br:back":
 		if len(br.back) > 0 {
 			if pg != nil {
