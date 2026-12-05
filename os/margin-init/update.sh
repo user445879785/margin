@@ -22,6 +22,11 @@ SRC=/root/margin-src
 D=/proc/1/root/data/condor # /data/condor as init sees it (we're in Alpine's chroot)
 
 say() { printf '\033[1;36m==> %s\033[0m\n' "$*"; }
+# bar PCT TEXT: one line that fills in place (0-100 over the whole update).
+bar() {
+	f=$(($1 * 30 / 100))
+	printf '\r\033[K[%s%s] %3d%% %.34s' "$(printf '%*s' $f '' | tr ' ' '#')" "$(printf '%*s' $((30 - f)) '' | tr ' ' '-')" "$1" "$2"
+}
 die() { printf '\033[1;31m%s\033[0m\n' "$*"; exit 1; }
 
 LOCAL=0 FORCE=0
@@ -63,8 +68,19 @@ else
 	}
 	commit=$(fetch -H "Accept: application/vnd.github.sha" https://api.github.com/repos/$REPO/commits/$BRANCH 2>/dev/null)
 	rm -rf $SRC.new /tmp/margin-src.tgz && mkdir -p $SRC.new
-	fetch -o /tmp/margin-src.tgz https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH &&
-		tar -xzf /tmp/margin-src.tgz -C $SRC.new || die "download failed: is Wi-Fi on?"
+	rm -f /tmp/margin-src.tgz
+	fetch -o /tmp/margin-src.tgz https://codeload.github.com/$REPO/tar.gz/refs/heads/$BRANCH &
+	dl=$!
+	while kill -0 $dl 2>/dev/null; do
+		kb=$(($(stat -c %s /tmp/margin-src.tgz 2>/dev/null || echo 0) / 1024))
+		p=$((kb / 400)); [ $p -gt 14 ] && p=14 # size isn't known ahead: fills to 14%
+		bar $p "downloading the code: $kb KB"
+		sleep 0.3
+	done
+	wait $dl || die "download failed: is Wi-Fi on?"
+	bar 15 "unpacking the code"
+	tar -xzf /tmp/margin-src.tgz -C $SRC.new || die "couldn't unpack the code"
+	echo
 	rm -f /tmp/margin-src.tgz
 	rm -rf $SRC && mv $SRC.new/* $SRC && rm -rf $SRC.new || die "couldn't unpack the code"
 	echo "    $BRANCH at ${commit:-?}"
@@ -76,8 +92,26 @@ mkdir -p /root/.cache/gotmp
 rm -f /tmp/margin-init.new # a leftover (an earlier update) would stop the build
 cd $SRC/os/margin-init || die "no margin-init in the code"
 # GOTMPDIR on flash: /tmp is memory. GOTOOLCHAIN=auto fetches a newer Go if go.mod needs one.
-GOTMPDIR=/root/.cache/gotmp GOTOOLCHAIN=auto GOOS=linux GOARCH=386 CGO_ENABLED=0 \
-	go build -o /tmp/margin-init.new . || die "the build failed (nothing was changed)"
+export GOTMPDIR=/root/.cache/gotmp GOTOOLCHAIN=auto GOOS=linux GOARCH=386 CGO_ENABLED=0
+total=$(go list -deps . 2>/dev/null | wc -l); [ "$total" -gt 0 ] || total=400
+bar 20 "building: starting"
+# go build -v names each package as it compiles it (cached ones are skipped, so it can finish
+# early): 20% -> 95%. Anything else it prints is an error, kept for later.
+n=0
+rm -f /tmp/margin-build.out /tmp/margin-build.log
+{ go build -v -o /tmp/margin-init.new . 2>&1; echo "exit:$?"; } | while IFS= read -r l; do
+	case $l in
+	exit:*) echo "$l" >/tmp/margin-build.out ;;
+	*" "*|*:*) echo "$l" >>/tmp/margin-build.log ;;
+	*)
+		n=$((n + 1)); p=$((20 + n * 75 / total)); [ $p -gt 95 ] && p=95
+		bar $p "building: $l" ;;
+	esac
+done
+echo
+[ "$(cat /tmp/margin-build.out 2>/dev/null)" = "exit:0" ] || { cat /tmp/margin-build.log; die "the build failed (nothing was changed)"; }
+bar 96 "built"
+echo
 want=$(md5sum /tmp/margin-init.new | cut -d' ' -f1)
 if [ "$want" = "$(md5sum $D/condor-init | cut -d' ' -f1)" ]; then
 	say "already up to date"
@@ -118,7 +152,8 @@ if pidof condor-init >/dev/null; then log "ROLLED BACK: the old version is runni
 EOF
 # Run by Claude (the Claude tab): the restarted Margin opens that tab again, to carry on.
 [ -n "$MARGIN_FROM_CLAUDE" ] && touch $D/claude-reopen
-say "installing: the screen restarts in a few seconds"
+bar 100 "installing: the screen restarts in a few seconds"
+echo
 echo "    afterwards, in Terminal: cat /tmp/margin-update.log"
 sleep 2
 setsid sh /tmp/margin-install.sh "$want" >/tmp/margin-update.log 2>&1 </dev/null &
