@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Bluetooth: why YouTube skips the earbuds (play a video first)
+```send
+grep -E "playbox: (on the|picture)|bt:|hw" /proc/1/root/data/condor/init.log | tail -40
+```
+
 ## Bluetooth: pair and connect the Soundcore earbuds (run update first)
 ```send
 /proc/1/root/data/condor/condor-init bt connect soundcore
