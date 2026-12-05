@@ -25,6 +25,8 @@ type ytUI struct {
 	channel   string       // a channel's page (its id)
 	chName    string
 	query     string
+	sugs      []string // YouTube's suggestions for what's being typed
+	sugFor    string
 	results   []ytVideo
 	searching bool
 	searchErr string
@@ -52,7 +54,7 @@ func ytMaxAge(key string) time.Duration {
 	switch {
 	case strings.HasPrefix(key, "ch:"):
 		return time.Hour
-	case key == "trending":
+	case key == "trending", key == "foryou":
 		return 3 * time.Hour
 	}
 	return 6 * time.Hour
@@ -81,10 +83,12 @@ var ytPending atomic.Int32
 func ytWorker() {
 	for job := range ytLoads {
 		c, key := job.c, job.key
-		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		var vs []ytVideo
 		var err error
 		switch {
+		case key == "foryou":
+			vs, err = ytForYou(ctx)
 		case key == "trending":
 			vs, err = ytTrending(ctx)
 		case strings.HasPrefix(key, "ch:"):
@@ -367,6 +371,21 @@ func (c *console) ytPage() *page {
 		p.buttons = append([]button{{"pb:yt:clear", image.Rect(w-mx-200, y, w-mx, y+90)}}, p.buttons...)
 	}
 	y += 130
+	if c.pb.typing && c.pb.field == "ytsearch" && len(c.yt.sugs) > 0 && strings.TrimSpace(c.pb.editing) != "" {
+		// Suggestions while typing, like YouTube's: tap one to search it.
+		for i, sg := range c.yt.sugs {
+			if i == 8 {
+				break
+			}
+			r := image.Rect(mx, y, w-mx, y+100)
+			iconMagnifier(img, r.Min.X+30, r.Min.Y+50, apSecondary)
+			apText(img, f.body, r.Min.X+80, r.Min.Y+62, apLabel, clip(f.body, sg, r.Dx()-100))
+			ui.Fill(img, image.Rect(r.Min.X+80, r.Max.Y-1, r.Max.X, r.Max.Y), apSeparator)
+			p.buttons = append(p.buttons, button{"pb:yt:sug:" + strconv.Itoa(i), r})
+			y += 100
+		}
+		return p
+	}
 	c.ytDownloadRows(p, &y)
 	if c.yt.query != "" {
 		switch {
@@ -414,13 +433,15 @@ func (c *console) ytPage() *page {
 	if cw := continueWatching(); len(cw) > 0 {
 		y = c.ytRow(p, "pb:ytrow:cw", "Continue Watching", y, cw, "")
 	}
-	c.ytNeed("trending")
-	tv, _ := ytListNow("trending")
+	// YouTube's trending page is gone (init.log 2026-12-05: "The channel/playlist does not
+	// exist"): recommendations come from what was watched (ytForYou).
+	c.ytNeed("foryou")
+	tv, _ := ytListNow("foryou")
 	tnote := "Loading…"
-	if e := c.yt.errs["trending"]; e != "" && len(tv) == 0 {
+	if e := c.yt.errs["foryou"]; e != "" && len(tv) == 0 {
 		tnote = "Couldn't load: " + e
 	}
-	y = c.ytRow(p, "pb:ytrow:trending", "Trending", y, tv, tnote)
+	y = c.ytRow(p, "pb:ytrow:foryou", "Recommended for You", y, tv, tnote)
 	for _, t := range topics {
 		key := "topic:" + t
 		c.ytNeed(key)

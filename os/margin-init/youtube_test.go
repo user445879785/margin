@@ -553,3 +553,72 @@ func TestYtVideoInfoFastClientFirst(t *testing.T) {
 		t.Fatalf("fast: %v %q", err, calls)
 	}
 }
+
+// Typing in YouTube's search shows YouTube's suggestions under the field; a tap searches one.
+func TestYouTubeSuggestionsWhileTyping(t *testing.T) {
+	c := testConsole(t)
+	playboxTestData(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`["lofi",["lofi hip hop","lofi girl","lofi jazz"]]`))
+	}))
+	defer srv.Close()
+	old, oldClient := ytSuggestBase, webClient
+	ytSuggestBase = srv.URL + "/?q="
+	webClient = func() *http.Client { return srv.Client() }
+	defer func() { ytSuggestBase, webClient = old, oldClient }()
+	var searched []string
+	runYtdlpHook = func(args []string) ([]byte, error) {
+		searched = append(searched, args[len(args)-1])
+		return []byte(`{"entries":[]}`), nil
+	}
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	c.pb.view = "youtube"
+	c.setMode(modePlaybox)
+	c.tapID("pb:search")
+	for _, k := range "lofi" {
+		c.pbKey([]byte(string(k)))
+	}
+	waitHeld(t, func() bool { return len(c.yt.sugs) == 3 })
+	c.showPage()
+	shot(t, c, "yt-suggest")
+	if _, ok := findBtn(c, "pb:yt:sug:1"); !ok {
+		t.Fatal("no suggestion rows while typing")
+	}
+	c.tapID("pb:yt:sug:1")
+	if c.yt.query != "lofi girl" || c.pb.typing {
+		t.Fatalf("query %q typing %v after tapping a suggestion", c.yt.query, c.pb.typing)
+	}
+}
+
+// Recommended for You: searches seeded by what was watched, watched videos left out (2026-12-05).
+func TestYouTubeForYou(t *testing.T) {
+	playboxTestData(t)
+	if s := ytForYouSeeds(nil, nil); len(s) != 0 {
+		t.Fatalf("no history, no topics: seeds %q", s)
+	}
+	hist := []ytVideo{{ID: "w1aaaaaaaaa", Title: "How to cook rice perfectly every single time", Channel: "Chef A"}, {ID: "w2", Channel: "chef a"}, {ID: "w3", Channel: "Gopher"}}
+	seeds := ytForYouSeeds(hist, []string{"jazz"})
+	if strings.Join(seeds, "|") != "Chef A|Gopher|How to cook rice perfectly every" {
+		t.Fatalf("seeds %q", seeds)
+	}
+	ytData.History = hist
+	var asked []string
+	runYtdlpHook = func(args []string) ([]byte, error) {
+		last := args[len(args)-1]
+		asked = append(asked, last)
+		q := last[strings.Index(last, ":")+1:]
+		return []byte(fmt.Sprintf(`{"entries":[{"id":"w1aaaaaaaaa","title":"seen"},{"id":"%s11111111","title":"%s one"},{"id":"samesamesam","title":"shared"}]}`, q[:3], q)), nil
+	}
+	vs, err := ytForYou(context.Background())
+	if err != nil || len(asked) != 3 {
+		t.Fatalf("err %v, asked %q", err, asked)
+	}
+	var ids []string
+	for _, v := range vs {
+		ids = append(ids, v.ID)
+	}
+	if strings.Join(ids, ",") != "Che11111111,Gop11111111,How11111111,samesamesam" {
+		t.Fatalf("recommended %q", ids)
+	}
+}

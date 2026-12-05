@@ -16,6 +16,13 @@ When the two disagree, the newer dated rule wins; update both.
   or flashing. What's next: `docs/MARGIN-BACKLOG.md`, Soma's: `docs/SOMA-BACKLOG.md`.
 - Don't re-litigate decisions listed in CLAUDE.md ("Decisions already made").
 - The user is a beginner-to-intermediate: short steps, exact commands, plain words.
+- **Show screenshots of what you're building, every time** (the user, 2026-12-05): render the
+  screens you changed with the tests' `shot(t, c, name)` (`MARGIN_SHOTS=/home/user/margin/shots
+  go test -run ...`; `shots/` is git-ignored), look at them yourself, and send them with
+  SendUserFile (display render) in the same answer. Add a `shot` to any new screen's test.
+- **Don't sit waiting.** The bridge can take minutes or be off (the tablet's battery runs flat):
+  queue the order, wait for it in the background, and keep fixing, testing and shipping what
+  doesn't need its answer (the user, 2026-12-05: "Ur stuck again").
 
 ## 2. Safety (always)
 1. Never write to the tablet's flash without explicit approval for that exact command
@@ -79,6 +86,13 @@ questions):
 - It runs one-shot (`claude -p`): ending its turn ends the order, and it can't schedule a wake-up
   (seen 2026-12-03, order 0003: it stopped "waiting for the next tick" mid-build). For long steps
   tell it to wait inside ONE looping Bash call with a long timeout (its system notes say so too).
+- Use `/model haiku` as the order's first line unless the task really needs more (the user,
+  2026-12-05: the account's usage runs out otherwise).
+- Tell it: ONE Bash call per step (it loses track across many); busybox tools (`ls` has no
+  `--time-style`, no `head` in Android's shell); never `source` a file that holds a User-Agent or
+  other text with spaces; write outputs into the answer verbatim, trimmed to what matters.
+- `update` refuses when /root/margin-src has local edits ("changes that aren't on GitHub"): order a
+  backup (`cp -a /root/margin-src /root/margin-local-backup-<date>`) then `update --force`.
 - One tablet build per order (minutes each). Never order anything the safety rules forbid
   (flash/`dd of=`/hook/sector 0/wipes); never order a reboot or killing condor-init unless the
   task is exactly that and the user agreed.
@@ -150,6 +164,18 @@ slow came from breaking one of these rules. Measure on the PC (`go test -bench`,
    TORRENT_STORAGE_DEFAULT_FILE_IO=classic for this). Keep caches bounded (views 112 MB,
    kept terminal lines a few screens, covers 48 MB); reuse big buffers instead of allocating
    per frame.
+9b. **Typing anywhere uses the type bar** (typebar.go: `fieldTyped`, `drawTypedText`), like the
+   terminal: keys draw only the text strip, and the page under it (results, suggestions) is
+   redrawn while typing for search fields, as Playbox's `pbRedraw` does for `search`,
+   `ytsearch`, `pcsearch`. A new search field must be added there, show suggestions/results while
+   typing (debounced ~250-400 ms, fetched outside drawMu, older search cancelled), and never wait
+   for return (the user, 2026-12-05: YouTube and podcast search lacked it).
+9c. **A row's buttons belong to where it is on screen.** Sideways rows set their buttons in their
+   paint closure for the offset painted; anything painting a row elsewhere (off-screen prefetch at
+   offset 0, `rowWhole`) must keep `page.rowBtns[id]` as it was, or every tap lands on the wrong
+   cover (2026-12-05: "clicking on a video isn't clicking it, the range is offset").
+9d. **No log line per touch move or per frame**: a log write per brightness step made the slider
+   lag. Log summaries (every N frames, every 5-10 s).
 9a. **Never call `f.Fd()` on a pipe or socket you may need to close from another goroutine**:
    Fd() turns it to blocking mode, and a write blocked on it then can't be ended by Close (the
    film's sound pump stayed stuck for good, 2026-12-03). Use `f.SyscallConn()` + `Control`.
@@ -166,6 +192,30 @@ slow came from breaking one of these rules. Measure on the PC (`go test -bench`,
     composed per frame; cache them bounded and prefetch neighbours when idle.
 12. Motion (animations + smooth scroll) is on by default; every animation is time-boxed
     (`c.frames`) and tests run with `animScale = 0`.
+
+## 6b. Lessons from the tablet (keep adding)
+- **Android's services wait for system_server's "permission" service**, which never runs under
+  Margin: anything going through mediaserver/AudioFlinger/AudioPolicy (volume, A2DP route,
+  http playback) hangs for ever even as root. Our helpers register a yes-saying "permission"
+  BBinder (btperm.cpp, marginplay); register only when none is there (CHECK_SERVICE first), or
+  servicemanager kills the old one each time. mediaserver's INTERNET check only matches a
+  lowercase `http://`: pass `HTTP://` and it plays.
+- **One helper process at a time**: kill leftovers (old marginbt/marginplay) before starting a new
+  one; two at once fight over sockets and devices.
+- **Margin's proxy (127.0.0.1:3128) is slow for big downloads** (0.1 MB/s for YouTube vs 3-4 MB/s
+  direct on Wi-Fi): media goes direct over Wi-Fi (`relayClient`) unless `margin net` is the
+  internet (`pcTunnelUp`).
+- **yt-dlp on the Atom**: the web client's JavaScript puzzle takes ~84 s with QuickJS, ~45 s with
+  Node (gives every height); `android_vr` needs no puzzle (12-30 s) but gives only 360p (format
+  18). Start on that, fetch the full list while it plays. Keep yt-dlp's cache on. YouTube's
+  "trending" page is gone (2026-12): recommendations come from searches seeded by the history.
+- **Go's xml decoder with `xml.HTMLAutoClose` breaks RSS** (`<link>` is an HTML empty tag): every
+  item after the first `<link>` is lost (podcasts showed no episodes). Don't use HTML settings
+  for XML feeds.
+- `int` is 32 bits on the tablet: time maths in milliseconds and byte counts over 2 GB use int64.
+- Tests: anything using httptest must also set `webClient` to `srv.Client()` (webGetCtx doesn't
+  use the default client); yt-dlp is faked by `runYtdlpHook`; YouTube video ids must be 11
+  characters or `parseFlat` drops them.
 
 ## 7. Look
 - Apple's iPadOS look: Inter as the system font, the terminal in DejaVu Sans Mono, dark by

@@ -1460,6 +1460,18 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       HD/SD/4K badge + height at the top right, each opens a short list (ccOpen: v:c:<i>; quality
       list as before); the ⚙ panel's Subtitles row opens the CC list. Tests: TestVideoCCAndQualityIcons,
       TestYtAutoHeight, TestYtVideoInfoFastClientFirst. **Not verified on the tablet.**
+- [x] **Playbox: taps on rows, search while typing, For You, podcast episodes (2026-12-05).**
+      (1) Taps on every sideways row hit the wrong item: rowWhole (rowprefetch.go) painted rows at
+      offset 0 off screen and its paint replaced the row's buttons; it keeps page.rowBtns now
+      (TestRowAheadKeepsButtons). (2) YouTube and podcast search results and YouTube suggestions
+      (Google's suggestqueries, 250 ms after a key, pb:yt:sug:<i>) show while typing (pbRedraw
+      allows ytsearch/pcsearch). (3) YouTube's trending page no longer exists: the Home row is
+      "Recommended for You" (ytForYou: searches seeded by the 3 newest channels watched + the
+      newest title, watched left out; no history = old trending call). (4) **Podcast episodes
+      never showed** (bridge 0011: the 6.8 MB simplecast feed had 917 items, 0 stored): parseFeed
+      used xml.HTMLAutoClose, which closes RSS `<link>` at once and loses the items; removed
+      (TestParseFeedWithLinks). The working rules learned so far went into the margin skill.
+      Still open: opening a YouTube video is slow (bridge 0013 asks for the log).
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

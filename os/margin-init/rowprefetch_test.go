@@ -59,3 +59,23 @@ func TestRowsPaintedAhead(t *testing.T) {
 		t.Fatal("the strip painted ahead differs from one painted on the spot")
 	}
 }
+
+// Painting a row whole ahead (at offset 0) must not move its buttons: they stay where the row
+// is on screen, or taps land beside the covers (2026-12-05).
+func TestRowAheadKeepsButtons(t *testing.T) {
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	c := fastConsole(t)
+	p := c.page
+	p.addRow("btnrow", image.Rect(0, 2000, c.s.W, 2300), 4000, func(img *image.RGBA) {
+		off := c.rowOffset("btnrow")
+		p.setRowButtons("btnrow", []button{{"x", image.Rect(100-off, 2000, 400-off, 2300)}})
+	})
+	r := &p.rows[len(p.rows)-1]
+	c.sc.x["btnrow"] = 700
+	r.paint(p.img)
+	c.rowWhole(r)
+	if got := p.rowBtns["btnrow"][0].r.Min.X; got != -600 {
+		t.Fatalf("button at x %d after painting ahead, want -600 (where the row is)", got)
+	}
+}
