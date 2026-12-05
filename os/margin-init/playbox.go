@@ -177,7 +177,7 @@ func (c *console) pbRedraw() {
 	// showed nothing until the keyboard closed).
 	if c.mode == modePlaybox && c.screenOn && !c.locked && (!c.pb.typing || c.pb.field == "search" || c.pb.field == "ytsearch" || c.pb.field == "pcsearch") {
 		c.showPage()
-		if c.pb.typing { // keep the typed text bar above the keyboard
+		if _, inline := c.inlineRect(); c.pb.typing && !inline { // keep the typed text bar above the keyboard
 			c.drawTypeBar()
 			c.s.Flush()
 		}
@@ -678,6 +678,16 @@ func posterItem(it metaItem) *storeItem {
 }
 
 // pbRowH is the height a poster row takes with its title.
+// pbSkelRows: n rows of poster shadows while the catalogs load.
+func (c *console) pbSkelRows(img *image.RGBA, y, n int) {
+	pw, ph, _ := c.posterSize()
+	for i := 0; i < n; i++ {
+		ui.RoundRect(img, image.Rect(pageGutter, y+24, pageGutter+360, y+60), 14, apCard2)
+		skelCards(img, pageGutter, y+84, pw, ph, 26, 6, 1)
+		y += c.pbRowH()
+	}
+}
+
 func (c *console) pbRowH() int {
 	_, h, _ := c.posterSize()
 	return h + 200
@@ -753,6 +763,9 @@ func (c *console) pbField(p *page, id, placeholder, value string, r image.Rectan
 		x += 48
 	}
 	text, col := value, apLabel
+	if c.pb.typing && c.pb.field == id && search {
+		c.inField = inlineField{mode: c.mode, field: id, r: r, x: x, header: p.header}
+	}
 	if c.pb.typing && c.pb.field == id {
 		text = withCursor(c.pb.editing, c.fieldBack)
 	} else if text == "" {
@@ -796,12 +809,12 @@ func (c *console) pbDiscoverPage() *page {
 	}
 	switch {
 	case pb.query != "" && pb.searching && len(secs) == 0:
-		apText(img, f.body, mx, y+60, apSecondary, "Searching…")
+		c.pbSkelRows(img, y, 2)
 	case pb.query != "" && pb.searchErr != "":
 		apText(img, f.title, mx, y+70, apLabel, "No Titles Found")
 		drawParagraphs(img, f.callout, pb.searchErr, mx, y+110, w-2*mx, 44, y+300, apSecondary)
 	case pb.query == "" && len(secs) == 0 && pb.discLoading:
-		apText(img, f.body, mx, y+60, apSecondary, "Loading the catalogs…")
+		c.pbSkelRows(img, y, 3)
 	case pb.query == "" && len(secs) == 0:
 		apText(img, f.title, mx, y+70, apLabel, "Couldn't Load Discover")
 		drawParagraphs(img, f.callout, pb.discErr, mx, y+110, w-2*mx, 44, y+300, apSecondary)

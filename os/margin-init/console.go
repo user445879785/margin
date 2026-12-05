@@ -113,6 +113,7 @@ type console struct {
 	skb              *keyboard         // the store's search keyboard
 	typeGen          int               // the page redraw a pause in typing is waiting for (typebar.go)
 	tbar             typeBarCache      // the bar (or composer) above the keyboard, drawn without its text
+	inField          inlineField       // a search field typed into in place (typebar_inline.go)
 	cmpBare          bool              // composerLayout leaves the title out (typebar.go keeps it that way)
 	kbFingers        map[int]*keyboard // fingers that came down on a keyboard
 	fromStore        bool              // the open book came from the store (a preview or a download)
