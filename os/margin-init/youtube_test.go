@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -640,5 +641,56 @@ func TestYtVideoInfoWebWayByDefault(t *testing.T) {
 	in, err := ytVideoInfo(context.Background(), "vid00000003")
 	if err != nil || len(calls) != 1 || strings.Contains(calls[0], "android_vr") || !in.Full {
 		t.Fatalf("%v %q", err, calls)
+	}
+}
+
+// The videos on the YouTube page are asked for ahead, so a tap finds them ready (2026-12-05).
+func TestYouTubeVideosReadyAhead(t *testing.T) {
+	c := testConsole(t)
+	playboxTestData(t)
+	var mu sync.Mutex
+	var watched []string
+	runYtdlpHook = func(args []string) ([]byte, error) {
+		last := args[len(args)-1]
+		if strings.Contains(last, "watch?v=") {
+			mu.Lock()
+			watched = append(watched, last[len(last)-11:])
+			mu.Unlock()
+			return []byte(`{"id":"x","title":"X","formats":[{"format_id":"18","url":"https://x/18","vcodec":"avc1","acodec":"mp4a","height":360,"protocol":"https"}]}`), nil
+		}
+		return []byte(`{"entries":[{"id":"aaaaaaaaaa1","title":"One","duration":300},{"id":"aaaaaaaaaa2","title":"Two","duration":300}]}`), nil
+	}
+	ytPrefetchInTests = true
+	defer func() { ytPrefetchInTests = false; ytPrefetchSet(nil) }()
+	ytInfoMu.Lock()
+	ytInfoCache = map[string]*ytInfo{}
+	ytInfoMu.Unlock()
+	drawMu.Lock()
+	ytData.Topics = []string{"go"}
+	c.pb.view = "youtube"
+	c.setMode(modePlaybox)
+	drawMu.Unlock()
+	deadline := time.Now().Add(15 * time.Second)
+	for !(ytInfoReady("aaaaaaaaaa1") && ytInfoReady("aaaaaaaaaa2")) {
+		if time.Now().After(deadline) {
+			mu.Lock()
+			defer mu.Unlock()
+			t.Fatalf("not ready ahead; asked for %q", watched)
+		}
+		drawMu.Lock()
+		c.showPage() // the topic row arrives: the page is drawn again with its videos
+		drawMu.Unlock()
+		time.Sleep(200 * time.Millisecond)
+	}
+	mu.Lock()
+	n := len(watched)
+	mu.Unlock()
+	if _, err := ytVideoInfo(context.Background(), "aaaaaaaaaa1"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(watched) != n {
+		t.Fatalf("the tap ran yt-dlp again: %q", watched)
 	}
 }
