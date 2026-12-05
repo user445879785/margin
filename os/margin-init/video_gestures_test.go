@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"image"
 	"strings"
 	"testing"
@@ -119,15 +120,16 @@ func TestVideoBarsGentle(t *testing.T) {
 		t.Fatalf("volume %d just past the slop, want 50 (no jump)", cfg.Volume)
 	}
 	c.touchAt(W-300, H/2-30-H/8, false, true, false)
-	v.gest.flush() // set once a frame, from the latest place
-	if cfg.Volume != 75 {
-		t.Fatalf("volume %d after an eighth of the screen, want 75", cfg.Volume)
+	v.gest.flush()           // set once a frame, from the latest place
+	want := 50 + barPoints/8 // an eighth of the screen
+	if cfg.Volume != want {
+		t.Fatalf("volume %d after an eighth of the screen, want %d", cfg.Volume, want)
 	}
-	if v.bar != "volume" || v.barVal != 75 {
+	if v.bar != "volume" || v.barVal != want {
 		t.Fatalf("bar %q %d", v.bar, v.barVal)
 	}
 	v.gest.flush()
-	if !strings.Contains(c.videoGestureKey(), "volume75") {
+	if !strings.Contains(c.videoGestureKey(), fmt.Sprintf("volume%d", want)) {
 		t.Fatalf("overlay key %q doesn't show the bar", c.videoGestureKey())
 	}
 	c.touchAt(W-300, H/2-30-H/8, false, false, true)
