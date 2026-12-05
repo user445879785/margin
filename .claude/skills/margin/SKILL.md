@@ -113,7 +113,10 @@ The user can't type long commands or paste on the tablet.
 - **The tablet is 32-bit**: `GOOS=linux GOARCH=386 go build ./...` and `GOARCH=386 go test ./...`
   in `os/margin-init` before pushing (a 1<<62 constant once broke the tablet's own `update`).
 - No Go in a cloud session: see CLAUDE.md "Building in a cloud session without Go".
-- **Merge your own work into `main` yourself** once the tests pass, then tell the user it's
+- **Merge your own work into `main` yourself, ALWAYS, the moment the tests pass. Never ask "say go",
+  never hold a finished fix waiting for the user** (the user, 2026-12-05, furious at being asked).
+  Then queue the bridge order to install it. Bridge orders never wait for the user to act.
+- Merge once the tests pass, then tell the user it's
   merged and that `update` in the Terminal tab installs it. Don't ask them to merge.
   Bigger batches: several items per merge. Small doc/Clipboard changes can go in at once.
 - No model names in commits, comments or docs.
