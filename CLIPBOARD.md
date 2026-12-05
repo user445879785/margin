@@ -8,6 +8,11 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Word: install or update the promise tracker, then open it
+```
+apk add python3 curl && curl -fsSL https://raw.githubusercontent.com/user445879785/margin/main/apps/word/word.py -o /tmp/word.new && install -m 755 /tmp/word.new /usr/local/bin/word && word
+```
+
 ## Claude bridge: start by itself after every restart (run update first)
 ```
 margin-bridge on
