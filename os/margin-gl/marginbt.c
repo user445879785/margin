@@ -35,6 +35,7 @@ extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void
 /* btperm.cpp: the yes-saying "permission" service mediaserver asks before routing */
 extern int btPermInit(void);
 extern int btPermRegister(void);
+extern int btPermEnsure(void);
 extern int btPermAnswered(void);
 
 typedef struct { u8 b[6]; } addr_t;
@@ -171,7 +172,7 @@ static void doRoute(const char *mac, int on) {
 	if (!setConn) { EV("routed %s -1 (no AudioSystem call)\n", mac); return; }
 	/* mediaserver asks system_server's "permission" service first; without one (no system_server
 	 * here) the call waits for ever. */
-	p = btPermRegister();
+	p = btPermEnsure();
 	/* AUDIO_DEVICE_OUT_BLUETOOTH_A2DP = 0x80; AUDIO_POLICY_DEVICE_STATE_AVAILABLE = 1 */
 	r = setConn(0x80, on ? 1 : 0, mac);
 	if (on && r == -38 /* INVALID_OPERATION: already there (or its output didn't open) */) {
@@ -205,15 +206,15 @@ static void route(const char *mac, int on) {
 
 /* keeper: the A2DP sockets the stack makes (root-owned, in a folder of user bluetooth, group
  * net_bt_stack) must be reachable by mediaserver (user media, not in net_bt_stack), whose
- * audio.a2dp.default sends the sound through them; and "permission" is registered again every
- * few seconds (a film's marginplay replaces it, and its one dies with the film). */
+ * audio.a2dp.default sends the sound through them; and "permission" is registered again when it
+ * is gone (a film's marginplay replaces ours, and its one dies with the film). */
 static void *keeper(void *x) {
 	int n;
 	for (n = 0;; n++) {
 		chmod("/data/misc/bluedroid", 0771);
 		chmod("/data/misc/bluedroid/.a2dp_ctrl", 0666);
 		chmod("/data/misc/bluedroid/.a2dp_data", 0666);
-		if (n % 5 == 0) btPermRegister();
+		if (n % 5 == 0) btPermEnsure();
 		usleep(1000000);
 	}
 	return 0;
@@ -233,7 +234,7 @@ int main() {
 	setConn = lm ? (setconn_t)dlsym(lm, "_ZN7android11AudioSystem24setDeviceConnectionStateEj24audio_policy_dev_state_tPKc") : 0;
 	EV("# AudioSystem::setDeviceConnectionState %s\n", setConn ? "found" : "MISSING");
 	setIdx = lm ? (setidx_t)dlsym(lm, "_ZN7android11AudioSystem20setStreamVolumeIndexE19audio_stream_type_tij") : 0;
-	EV("# permission service: %s\n", btPermInit() == 0 && btPermRegister() == 0 ? "registered" : "NOT registered");
+	EV("# permission service: %s\n", btPermInit() == 0 && btPermEnsure() == 0 ? "there" : "NOT registered");
 	{
 		unsigned long th;
 		if (pthread_create(&th, 0, routeLoop, 0) != 0 || pthread_create(&th, 0, keeper, 0) != 0)
