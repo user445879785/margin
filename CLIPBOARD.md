@@ -8,20 +8,18 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
-## Bluetooth: does the kernel have a stack
+## Bluetooth: does Android's own Bluetooth library exist (for earbuds)
 ```send
-R=/proc/1/root
-grep -i -E "hci|bluetooth|l2cap|rfcomm" /proc/net/protocols
-cat /proc/tty/ldiscs
-grep -i -E "hci_register_dev|hci_uart|tty_hci|n_hci|bt_sock" /proc/kallsyms | head -15
-strings $R/lib/modules/tty_hci.ko | grep -i -E "depends|description|license|ldisc|alias|hci" | head -20
-strings $R/lib/modules/bcm_bt_lpm.ko | grep -i -E "depends|description|tty|rfkill|gpio" | head -12
-ls $R/lib/modules
+S=/proc/1/root/system
+ls -l $S/lib/hw | grep -i -E "blue|a2dp|bt"
+ls -l $S/lib | grep -i -E "blue|libbt|a2dp"
+ls -l $S/bin | grep -i -E "blue|btld|a2dp"
+cat $S/etc/bluetooth/bt_vendor.conf $S/etc/bluetooth/bt_stack.conf | head -40
 ```
 
 ## Word: install or update the promise tracker, then open it
 ```
-apk add python3 curl && curl -fsSL https://raw.githubusercontent.com/user445879785/margin/main/apps/word/word.py -o /tmp/word.new && install -m 755 /tmp/word.new /usr/local/bin/word && word
+apk add python3 curl && (curl -fsSL https://raw.githubusercontent.com/user445879785/margin/main/apps/word/word.py -o /tmp/word.new || curl -fsSL -H 'Accept: application/vnd.github.raw' https://api.github.com/repos/user445879785/margin/contents/apps/word/word.py -o /tmp/word.new) && install -m 755 /tmp/word.new /usr/local/bin/word && word
 ```
 
 ## Claude bridge: start by itself after every restart (run update first)
