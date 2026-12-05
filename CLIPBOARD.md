@@ -8,6 +8,19 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Bluetooth: what the tablet has
+```send
+R=/proc/1/root
+ls /sys/class/bluetooth /sys/class/rfkill; for r in /sys/class/rfkill/*; do echo $r $(cat $r/name $r/type $r/state); done
+grep -i -E "bluetooth|hci|rfkill|bcm_bt|btusb|hidp|rfcomm" /proc/modules
+ls $R/lib/modules | grep -i -E "bt|blue|hci|rfkill|lpm"
+ls -l $R/system/bin | grep -i -E "bt|blue|hci|patchram|brcm"
+ls -l $R/system/etc/bluetooth $R/system/vendor/firmware $R/system/etc/firmware 2>&1 | grep -i -E "bt|blue|hcd|bcm|:$"
+ls /dev | grep -i -E "ttyMFD|ttyS|hci|rfkill|bt"
+grep -n -i -E "bluetooth|brcm_patchram|hciattach|bd_addr" $R/init*.rc | head -30
+apk info -e bluez bluez-deprecated; which hciattach hciconfig btattach bluetoothctl
+```
+
 ## Word: install or update the promise tracker, then open it
 ```
 apk add python3 curl && curl -fsSL https://raw.githubusercontent.com/user445879785/margin/main/apps/word/word.py -o /tmp/word.new && install -m 755 /tmp/word.new /usr/local/bin/word && word
