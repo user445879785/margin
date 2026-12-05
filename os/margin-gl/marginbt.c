@@ -30,6 +30,12 @@ extern void *memset(void *, int, unsigned);
 extern void *memcpy(void *, const void *, unsigned);
 extern int usleep(unsigned);
 extern void exit(int);
+extern int chmod(const char *, unsigned);
+extern int pthread_create(unsigned long *, const void *, void *(*)(void *), void *);
+/* btperm.cpp: the yes-saying "permission" service mediaserver asks before routing */
+extern int btPermInit(void);
+extern int btPermRegister(void);
+extern int btPermAnswered(void);
 
 typedef struct { u8 b[6]; } addr_t;
 typedef struct { int type; int len; void *val; } prop_t;
@@ -151,12 +157,66 @@ static int same(const char *line, const char *word) {
 	return *line == 0 || *line == ' ';
 }
 
-static void route(const char *mac, int on) {
-	int r;
+typedef int (*setidx_t)(int, int, u32);
+static setidx_t setIdx;
+
+/* Routing runs on a thread of its own: AudioSystem waits as long as it takes for mediaserver's
+ * audio policy to be there, and the command loop must keep answering meanwhile. One request is
+ * kept (the newest). */
+static volatile int routeWant; /* 0 none, 1 route, 2 unroute */
+static char routeMac[18];
+
+static void doRoute(const char *mac, int on) {
+	int r, p;
 	if (!setConn) { EV("routed %s -1 (no AudioSystem call)\n", mac); return; }
+	/* mediaserver asks system_server's "permission" service first; without one (no system_server
+	 * here) the call waits for ever. */
+	p = btPermRegister();
 	/* AUDIO_DEVICE_OUT_BLUETOOTH_A2DP = 0x80; AUDIO_POLICY_DEVICE_STATE_AVAILABLE = 1 */
 	r = setConn(0x80, on ? 1 : 0, mac);
-	EV("routed %s %d\n", mac, r);
+	if (on && r == -38 /* INVALID_OPERATION: already there (or its output didn't open) */) {
+		setConn(0x80, 0, mac); /* say it went, then came back: the policy opens its output again */
+		r = setConn(0x80, 1, mac);
+	}
+	if (on && setIdx) {
+		setIdx(3 /* MUSIC */, 15, 0x80);
+		setIdx(3, 15, 0x40000000 /* default */);
+	}
+	EV("routed %s %d (permission service %d, %d checks answered)\n", mac, r, p, btPermAnswered());
+}
+
+static void *routeLoop(void *x) {
+	for (;;) {
+		int w = __sync_lock_test_and_set(&routeWant, 0);
+		char mac[18];
+		if (!w) { usleep(50000); continue; }
+		memcpy(mac, routeMac, sizeof mac);
+		doRoute(mac, w == 1);
+	}
+	return 0;
+}
+
+static void route(const char *mac, int on) {
+	int i;
+	for (i = 0; i < 17 && mac[i]; i++) routeMac[i] = mac[i];
+	routeMac[i] = 0;
+	__sync_lock_test_and_set(&routeWant, on ? 1 : 2);
+}
+
+/* keeper: the A2DP sockets the stack makes (root-owned, in a folder of user bluetooth, group
+ * net_bt_stack) must be reachable by mediaserver (user media, not in net_bt_stack), whose
+ * audio.a2dp.default sends the sound through them; and "permission" is registered again every
+ * few seconds (a film's marginplay replaces it, and its one dies with the film). */
+static void *keeper(void *x) {
+	int n;
+	for (n = 0;; n++) {
+		chmod("/data/misc/bluedroid", 0771);
+		chmod("/data/misc/bluedroid/.a2dp_ctrl", 0666);
+		chmod("/data/misc/bluedroid/.a2dp_data", 0666);
+		if (n % 5 == 0) btPermRegister();
+		usleep(1000000);
+	}
+	return 0;
 }
 
 int main() {
@@ -172,6 +232,13 @@ int main() {
 	lm = dlopen("libmedia.so", 2);
 	setConn = lm ? (setconn_t)dlsym(lm, "_ZN7android11AudioSystem24setDeviceConnectionStateEj24audio_policy_dev_state_tPKc") : 0;
 	EV("# AudioSystem::setDeviceConnectionState %s\n", setConn ? "found" : "MISSING");
+	setIdx = lm ? (setidx_t)dlsym(lm, "_ZN7android11AudioSystem20setStreamVolumeIndexE19audio_stream_type_tij") : 0;
+	EV("# permission service: %s\n", btPermInit() == 0 && btPermRegister() == 0 ? "registered" : "NOT registered");
+	{
+		unsigned long th;
+		if (pthread_create(&th, 0, routeLoop, 0) != 0 || pthread_create(&th, 0, keeper, 0) != 0)
+			EV("# couldn't start a thread\n");
+	}
 
 	r = getmod("bluetooth", &m);
 	if (r || !m) { EV("error hw_get_module bluetooth: %d (%s)\n", r, dlerror()); return 1; }

@@ -1393,6 +1393,24 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       calls btMediaStarted so the route is sent again after a restart of mediaserver). Not verified on the
       tablet; helper lines go to init.log as "bt: ...". Known: while connected Android's idle media server
       stalls Margin's own aplay sound (see Sound 16); Margin's ffmpeg films stay on the speaker.
+- [x] **Bluetooth: why YouTube played on the speaker, fixed (2026-12-05, bridge order 0001 on
+      margin-results branch claude/bold-planck-3drmio, run by Haiku).** The earbuds connected (a2dp 2),
+      but the route call (AudioSystem::setDeviceConnectionState A2DP) waited for ever: mediaserver
+      asks system_server's "permission" service for MODIFY_AUDIO_SETTINGS even for root (logcat
+      14:43:35 "Waiting to check permission ... from uid=0 pid=<marginbt>"). It only got through
+      when a film's marginplay registered its own permission service, and the earlier "routed 0" went
+      to a mediaserver that was then stopped/restarted (dumpsys: "A2DP device address:" empty,
+      "Output devices: 00000002" = speaker only). Fixes: marginbt links btperm.cpp (the same
+      yes-saying BBinder as marginplay's) and registers "permission" at start, before each route and
+      every 5 s; routing runs on its own thread (AudioSystem waits as long as the policy is missing);
+      a route answered INVALID_OPERATION is toggled off/on; music volume index 15 for 0x80 (also in
+      marginplay); a keeper thread chmods /data/misc/bluedroid 0771 and its .a2dp_ctrl/.a2dp_data
+      sockets 0666 (mediaserver, user media, isn't in net_bt_stack 3008, the folder's group).
+      Margin side: stopAndroidMedia and resetSoundChip leave mediaserver running while earbuds or the
+      chip use it (hwMediaUsers); btWatchMedia (every 3 s while connected) starts mediaserver again if
+      it's gone and re-routes when its pid changes. Still true: only films on the video chip (needs
+      Draw With the GPU on) reach the earbuds; Margin's own aplay sound (processor films, podcasts,
+      Listen) stays on the speaker. **Verified on the tablet: see the next bridge order.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [-] microSD bind into Alpine: dropped (2026-11-01, the user doesn't use the microSD).
 

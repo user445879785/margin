@@ -129,6 +129,12 @@ func TestStopAndroidMedia(t *testing.T) {
 	}
 	mediaStopOnce = sync.Once{}
 	t.Cleanup(func() { androidSetprop, mediaServerPids, mediaStopOnce = oldSet, oldPids, sync.Once{} })
+	hwMediaUsers.Add(1) // earbuds connected: left running, and the once isn't used up
+	stopAndroidMedia()
+	hwMediaUsers.Add(-1)
+	if _, err := os.Stat(calls); err == nil {
+		t.Fatal("stopped the media server while the earbuds use it")
+	}
 	stopAndroidMedia()
 	stopAndroidMedia() // once only
 	b, _ := os.ReadFile(calls)

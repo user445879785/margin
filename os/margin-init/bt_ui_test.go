@@ -93,7 +93,11 @@ func TestBluetoothAutoConnectKnown(t *testing.T) {
 	bt.known = []btDev{{"11:22:33:44:55:66", "Buds"}}
 	bt.noauto = nil
 	bt.Unlock()
-	defer func() { bt.Lock(); bt.p, bt.on, bt.held, bt.known, bt.pending = nil, false, false, nil, ""; bt.Unlock() }()
+	defer func() {
+		bt.Lock()
+		bt.p, bt.on, bt.held, bt.known, bt.pending = nil, false, false, nil, ""
+		bt.Unlock()
+	}()
 
 	c.btEvent(p, "found AA:BB:CC:DD:EE:FF 0 0 Other") // not known: nothing sent
 	c.btEvent(p, "found 11:22:33:44:55:66 240404 -50 Buds")

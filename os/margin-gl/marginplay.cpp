@@ -249,9 +249,10 @@ static void *soundSetup(void *) {
 	int before = -1;
 	if (getIdx) getIdx(3, &before, 0x2);
 	int e1 = initVol(3 /* MUSIC */, 0, 15);
-	const u32 devs[] = {0x40000000 /* default */, 0x2 /* speaker */, 0x4 /* headset */, 0x8 /* headphone */};
+	const u32 devs[] = {0x40000000 /* default */, 0x2 /* speaker */, 0x4 /* headset */, 0x8 /* headphone */,
+		0x80 /* Bluetooth earbuds (A2DP) */};
 	int e2 = 0;
-	for (unsigned i = 0; i < 4; i++) e2 |= setIdx(3, 15, devs[i]);
+	for (unsigned i = 0; i < 5; i++) e2 |= setIdx(3, 15, devs[i]);
 	int after = -1;
 	if (getIdx) getIdx(3, &after, 0x2);
 	note("# music volume index %d -> %d (init %d, set %d)\n", before, after, e1, e2);

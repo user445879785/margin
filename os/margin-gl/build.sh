@@ -14,6 +14,7 @@ int usleep(){return 0;} int open(){return 0;} int ioctl(){return 0;} int close()
 int clock_gettime(){return 0;} void exit(){} long read(){return 0;} void *mmap(){return 0;}
 void *memset(){return 0;} void *calloc(){return 0;} long long lseek64(){return 0;}
 int pipe(){return 0;} void *memcpy(){return 0;} int poll(){return 0;} int pthread_create(){return 0;}
+int chmod(){return 0;}
 S
 echo 'void *dlopen(){return 0;} void *dlsym(){return 0;} const char *dlerror(){return 0;}' > stubs/libdl.c
 for l in libc libdl; do
@@ -39,10 +40,12 @@ for p in glsf marginsf marginplay; do
 done
 
 # marginbt drives Android's Bluetooth stack (bluetooth.default.so) through the C interface of
-# hardware/libhardware: plain C, same stub linking.
+# hardware/libhardware: C, same stub linking.
+# btperm.cpp (C++: sp<T> returns) registers the "permission" service the routing needs.
 clang $T -Wall -c marginbt.c -o marginbt.o
+clang++ $T -Wall -fno-exceptions -fno-rtti -nostdlib++ -fno-threadsafe-statics -c btperm.cpp -o btperm.o
 ld.lld -m elf_i386 -o marginbt --dynamic-linker=/system/bin/linker --hash-style=sysv \
-  -z norelro --no-rosegment start.o marginbt.o stubs/libc.so stubs/libdl.so
+  -z norelro --no-rosegment start.o marginbt.o btperm.o stubs/libc.so stubs/libdl.so
 echo built marginbt
 cp marginbt ../margin-init/marginbt.bin
 
