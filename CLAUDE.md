@@ -1560,6 +1560,9 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       /run/margin-ytd-test.sock, prints seconds per video), log lines when the warm yt-dlp is skipped
       or starts, Lstat for python3, and a stale internet-speed value is used at once and measured
       again behind (a tap never waits up to 6 s for it).
+      **Verified 2026-12-06 (bridge 0031, `margin-init ytinfo`, Margin's own path):** warm yt-dlp
+      ready in 8.2 s; 5 videos opened in 8.6, 8.1, 6.6, 7.9, 6.8 s (avg 7.6 s, all 1080p offered),
+      down from 18-23 s idle / 40-60 s in use. Videos on screen are still fetched ahead (instant).
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
