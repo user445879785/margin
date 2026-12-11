@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"bufio"
 	"context"
 	"crypto/sha256"
@@ -71,6 +72,8 @@ type ytFormat struct {
 	VCodec   string            `json:"vcodec"`
 	ACodec   string            `json:"acodec"`
 	Height   int               `json:"height"`
+	Width    int               `json:"width"`
+	FPS      float64           `json:"fps"`
 	ABR      float64           `json:"abr"`
 	TBR      float64           `json:"tbr"`
 	Protocol string            `json:"protocol"`
@@ -97,6 +100,41 @@ type ytInfo struct {
 type ytPick struct {
 	video, audio ytFormat
 	height       int
+}
+
+// ytProbe is what ffprobe would say about a picked YouTube stream, from yt-dlp's own answer,
+// so the player skips reading the stream again before it starts (2026-12-11, user: "why does
+// it open instant in YouTube but ours takes forever": "Reading the film's details" was a
+// second network round of a few seconds, more on a slow line). nil when yt-dlp didn't say
+// enough (then ffprobe reads it as before).
+func ytProbe(pick ytPick, duration float64) *videoProbe {
+	v := pick.video
+	if v.Width <= 0 || v.Height <= 0 || v.FPS <= 0 || !strings.HasPrefix(v.VCodec, "avc1") {
+		return nil
+	}
+	p := &videoProbe{duration: duration, w: v.Width, h: v.Height, sar: 1, audio: -1, videoCodec: "h264", pixFmt: "yuv420p"}
+	switch v.Ext {
+	case "mp4", "m4v":
+		p.format = "mov,mp4,m4a,3gp,3g2,mj2"
+	case "webm":
+		p.format = "matroska,webm"
+	default:
+		return nil
+	}
+	fr := strconv.FormatFloat(v.FPS, 'f', -1, 64)
+	if math.Abs(v.FPS-math.Round(v.FPS)) > 0.01 { // 29.97 and the like
+		fr = strconv.Itoa(int(math.Round(v.FPS))*1000) + "/1001"
+	}
+	p.rate, p.rateVal = outputRate(fr, fr)
+	if pick.audio.URL == "" && v.audio() { // one stream for both: its sound is stream 1
+		p.audio = 1
+		if strings.HasPrefix(v.ACodec, "mp4a") {
+			p.audioCodec = "aac"
+		} else {
+			p.audioCodec = v.ACodec
+		}
+	}
+	return p
 }
 
 // pickFormats chooses the smoothest picture that fits this processor: H.264 (the Atom decodes
