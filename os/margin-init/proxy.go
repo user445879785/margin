@@ -99,7 +99,7 @@ func lookupAll(ctx context.Context, host string) ([]string, error) {
 		ips []string
 		err error
 	}
-	ch := make(chan answer, len(ns))
+	ch := make(chan answer, len(ns)+len(dohServers))
 	n := 0
 	for _, server := range ns {
 		if seen[server] {
@@ -119,9 +119,37 @@ func lookupAll(ctx context.Context, host string) ([]string, error) {
 			ch <- answer{ips, err}
 		}()
 	}
+	// No answer on port 53 soon (or every server refused at once): ask DNS over HTTPS too
+	// (dns_doh.go).
+	doh := time.NewTimer(dohAfter)
+	defer doh.Stop()
+	dohOn := false
+	startDoH := func() {
+		dohOn = true
+		for _, server := range dohServers {
+			n++
+			go func() {
+				ips, err := dohLookup(ctx, server, host)
+				ch <- answer{ips, err}
+			}()
+		}
+	}
 	var last error
-	for i := 0; i < n; i++ {
-		a := <-ch
+	for i := 0; i < n || !dohOn; {
+		var a answer
+		if i == n && !dohOn {
+			startDoH()
+			continue
+		}
+		select {
+		case <-doh.C:
+			if !dohOn {
+				startDoH()
+			}
+			continue
+		case a = <-ch:
+			i++
+		}
 		if a.err == nil && len(a.ips) > 0 {
 			return a.ips, nil
 		}

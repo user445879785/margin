@@ -62,6 +62,8 @@ else
 		for i in 1 2 3 4 5; do
 			curl -fsSL "$@" && return 0
 			curl -fsSL --noproxy '*' "$@" && return 0
+			# no DNS on this Wi-Fi: ask for the address over HTTPS (1.1.1.1, by its address)
+			curl -fsSL --noproxy '*' --doh-url https://1.1.1.1/dns-query "$@" && return 0
 			echo "    retrying ($i)..." >&2; sleep 3
 		done
 		return 1

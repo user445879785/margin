@@ -804,6 +804,10 @@ func ytPrepare(id string) func(*videoReq) error {
 		ytUserWants(id)
 		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 		defer cancel()
+		r.infoHow = "asked"
+		if ytInfoReady(id) {
+			r.infoHow = "kept"
+		}
 		in, err := ytVideoInfo(ctx, id)
 		if err != nil {
 			return fmt.Errorf("YouTube: %s", shortErr(err))
