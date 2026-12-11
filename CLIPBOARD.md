@@ -8,6 +8,16 @@ For whoever adds commands (people and AI models, see CLAUDE.md): newest first; e
 ` ```send ` instead of ` ``` ` when you need to see the output: the tablet then runs it through
 `cbrun`, which sends the output to the private repo user445879785/margin-results.
 
+## Wi-Fi: fix DNS and run update again
+```
+wifi boot; sleep 8; gw=$(ip route | awk '/^default/{print $3; exit}'); printf 'nameserver %s\nnameserver 1.1.1.1\nnameserver 8.8.8.8\n' "$gw" > /etc/resolv.conf; nslookup codeload.github.com && update
+```
+
+## Wi-Fi: why update can't reach GitHub
+```send
+gw=$(ip route | awk '/^default/{print $3; exit}'); echo "router: $gw"; wifi status; cat /etc/resolv.conf; ping -c2 -W3 "$gw"; ping -c2 -W3 1.1.1.1; nslookup codeload.github.com 1.1.1.1; nslookup codeload.github.com "$gw"
+```
+
 ## Claude bridge: turn it on again
 ```
 margin-bridge on

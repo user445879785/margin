@@ -29,7 +29,27 @@ func nameservers() []string {
 			ns = append(ns, net.JoinHostPort(f[1], "53"))
 		}
 	}
+	if gw := defaultGateway(); gw != "" {
+		ns = append(ns, net.JoinHostPort(gw, "53")) // the router usually answers DNS too
+	}
 	return append(ns, "1.1.1.1:53", "8.8.8.8:53")
+}
+
+// defaultGateway reads the default route's router from /proc/net/route ("" if none).
+func defaultGateway() string {
+	b, _ := os.ReadFile("/proc/net/route")
+	for _, l := range strings.Split(string(b), "\n") {
+		f := strings.Fields(l)
+		if len(f) < 3 || f[1] != "00000000" || len(f[2]) != 8 {
+			continue
+		}
+		var v uint32
+		if _, err := fmt.Sscanf(f[2], "%08X", &v); err != nil || v == 0 {
+			continue
+		}
+		return net.IPv4(byte(v), byte(v>>8), byte(v>>16), byte(v>>24)).String()
+	}
+	return ""
 }
 
 // nsTurn moves each new DNS connection on to the next server: Go's resolver retries a lookup
