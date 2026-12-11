@@ -19,7 +19,7 @@ type termShortcut struct{ label, out string }
 // termShortcuts: label and what it types ("" = Copy/Paste, handled apart).
 var termShortcuts = []termShortcut{
 	{"Clipboard", ""}, {"Copy", ""}, {"Paste", ""}, {"update", "update\r"}, {"clear", "clear\r"},
-	{"ls", "ls\r"}, {"cd ..", "cd ..\r"}, {"wifi", "wifi status\r"},
+	{"ls", "ls\r"}, {"cd ..", "cd ..\r"}, {"wifi", "wifi status\r"}, {"speed", "speedtest\r"},
 }
 
 // claudeShortcuts are the Claude tab's: stop it (esc), and its commands.

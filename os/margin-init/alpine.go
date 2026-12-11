@@ -94,6 +94,8 @@ func configureAlpine() {
 	// itself, reached through init's root (the real /data/condor seen from the chroot).
 	os.WriteFile(alpineRoot+"/usr/local/bin/claude", []byte(claudeWrapper), 0o755)
 	os.Chmod(alpineRoot+"/usr/local/bin/claude", 0o755)
+	os.WriteFile(alpineRoot+"/usr/local/bin/speedtest", []byte(speedtestScript), 0o755)
+	os.Chmod(alpineRoot+"/usr/local/bin/speedtest", 0o755)
 	os.WriteFile(alpineRoot+"/usr/local/bin/cbrun", []byte(cbrunScript), 0o755)
 	os.Chmod(alpineRoot+"/usr/local/bin/cbrun", 0o755)
 	os.WriteFile(alpineRoot+"/usr/local/bin/margin-bridge", []byte(bridgeWrapper), 0o755)
@@ -160,3 +162,15 @@ func syncClock() {
 	}
 	log.Printf("ntp: no answer; clock stays approximate")
 }
+
+// speedtestScript is /usr/local/bin/speedtest (the "speed" shortcut): download and upload
+// speed straight over Wi-Fi, with Cloudflare's speed test files.
+const speedtestScript = `#!/bin/sh
+command -v curl >/dev/null || apk add curl >/dev/null
+echo "testing download (25 MB)..."
+d=$(curl -s --noproxy '*' -o /dev/null -w '%{speed_download}' -m 30 'https://speed.cloudflare.com/__down?bytes=25000000')
+echo "testing upload (5 MB)..."
+u=$(head -c 5000000 /dev/zero | curl -s --noproxy '*' -o /dev/null -w '%{speed_upload}' -m 30 --data-binary @- https://speed.cloudflare.com/__up)
+p=$(curl -s --noproxy '*' -o /dev/null -w '%{time_connect}' -m 10 https://speed.cloudflare.com/)
+awk -v d="${d:-0}" -v u="${u:-0}" -v p="${p:-0}" 'BEGIN{printf "download %.1f Mbit/s\nupload   %.1f Mbit/s\nping     %.0f ms\n", d*8/1e6, u*8/1e6, p*1000}'
+`
