@@ -77,3 +77,19 @@ func TestSubRefsAutoMatchesRoot(t *testing.T) {
 		t.Fatalf("no spoken language: %+v", got)
 	}
 }
+
+func TestYtProbeFromFormats(t *testing.T) {
+	split := ytPick{video: ytFormat{URL: "v", Ext: "mp4", VCodec: "avc1.64001f", ACodec: "none", Width: 1280, Height: 720, FPS: 29.97},
+		audio: ytFormat{URL: "a", ACodec: "mp4a.40.2", VCodec: "none"}}
+	p := ytProbe(split, 600)
+	if p == nil || p.w != 1280 || p.h != 720 || p.audio != -1 || p.videoCodec != "h264" || p.format != "mov,mp4,m4a,3gp,3g2,mj2" || p.rateVal < 29 || p.rateVal > 30.1 || p.duration != 600 {
+		t.Fatalf("split: %+v", p)
+	}
+	muxed := ytPick{video: ytFormat{URL: "v", Ext: "mp4", VCodec: "avc1.42001E", ACodec: "mp4a.40.2", Width: 640, Height: 360, FPS: 30}}
+	if p := ytProbe(muxed, 60); p == nil || p.audio != 1 || p.audioCodec != "aac" {
+		t.Fatalf("muxed: %+v", p)
+	}
+	if ytProbe(ytPick{video: ytFormat{Ext: "webm", VCodec: "vp9", Width: 1, Height: 1, FPS: 30}}, 1) != nil {
+		t.Fatal("vp9 should be read by ffprobe")
+	}
+}

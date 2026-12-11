@@ -79,6 +79,7 @@ type videoReq struct {
 	onPos     func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
 	yt        ytVideo                // YouTube: the video (its channel, for the comments panel and the mini player)
 	ytLikes   int64                  // YouTube: its likes, as yt-dlp read them
+	probe     *videoProbe            // YouTube: what the stream is, from yt-dlp (no ffprobe needed)
 }
 
 type videoProbe struct {
@@ -1149,7 +1150,7 @@ func (c *console) videoPrepare(v *videoPlayer) {
 			return
 		}
 		v.req.direct, v.req.audioURL, v.req.ua, v.req.lower = r.direct, r.audioURL, r.ua, r.lower
-		v.req.ytHeight, v.req.ytHeights = r.ytHeight, r.ytHeights
+		v.req.ytHeight, v.req.ytHeights, v.req.probe = r.ytHeight, r.ytHeights, r.probe
 		if r.yt.ID != "" {
 			v.req.yt, v.req.ytLikes = r.yt, r.ytLikes
 		}
@@ -1292,7 +1293,14 @@ func (c *console) videoPrepare(v *videoPlayer) {
 	if !set("probing", "") {
 		return
 	}
-	p, err := c.probeOrNextSource(v, &j, &url)
+	var p *videoProbe
+	if yp := v.req.probe; yp != nil && j == nil { // YouTube said what it is: no second read
+		cp := *yp
+		p = &cp
+		log.Printf("playbox: %dx%d %s at %s from YouTube's answer (no ffprobe)", p.w, p.h, p.videoCodec, p.rate)
+	} else {
+		p, err = c.probeOrNextSource(v, &j, &url)
+	}
 	// A torrent read can fail at the start (its data still arriving, the torrent closed and
 	// opened again): try again a few times before saying the film can't be played.
 	for try := 1; err != nil && j != nil && try <= 3 && v.ctx.Err() == nil; try++ {
