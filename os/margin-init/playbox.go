@@ -116,6 +116,13 @@ type pbSettings struct {
 	SkipSilence bool   `json:"skipSilence,omitempty"`       // podcasts: quiet stretches shortened
 	NoHardware  bool   `json:"noVideoHardware,omitempty"`   // films always on the processor (hwvideo.go)
 	NoAutoCC    bool   `json:"noAutoCaptions,omitempty"`    // YouTube: captions start off (2026-12-11: on by default)
+	// How subtitles look (video_substyle.go): size -1..2 (0 = medium), colour, background and
+	// font as indexes into their lists, delay in seconds (+ = each line later).
+	SubSize   int     `json:"subtitleSize,omitempty"`
+	SubColour int     `json:"subtitleColour,omitempty"`
+	SubBG     int     `json:"subtitleBackground,omitempty"`
+	SubFont   int     `json:"subtitleFont,omitempty"`
+	SubDelay  float64 `json:"subtitleDelay,omitempty"`
 }
 
 var pbClientOnce sync.Once
@@ -1420,9 +1427,12 @@ func clockText(sec float64) string {
 
 // iconPlayTriangle is a filled triangle pointing right.
 func iconPlayTriangle(img *image.RGBA, cx, cy, r int, col color.RGBA) {
+	// Centred on its box, then nudged right by an eighth of r so it looks centred (a
+	// triangle's weight sits by its flat side). It was 0.27r off to the tip side before.
+	left := cx - r*87/100 + r/8
 	for dy := -r; dy <= r; dy++ {
 		w := (r - abs(dy)) * 2 * 87 / 100
-		ui.Fill(img, image.Rect(cx-r*6/10, cy+dy, cx-r*6/10+w, cy+dy+1), col)
+		ui.Fill(img, image.Rect(left, cy+dy, left+w, cy+dy+1), col)
 	}
 }
 
@@ -1437,7 +1447,7 @@ func iconCircleButton(img *image.RGBA, r image.Rectangle, bg color.RGBA, what st
 	}
 	switch what {
 	case "play":
-		iconPlayTriangle(img, cx+4, cy, rad/2, fg)
+		iconPlayTriangle(img, cx, cy, rad/2, fg)
 	case "down":
 		line(img, cx, cy-rad/2, cx, cy+rad/3, 6, fg)
 		line(img, cx-rad/3, cy, cx, cy+rad/3+2, 6, fg)

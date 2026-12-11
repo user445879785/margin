@@ -37,6 +37,9 @@ type videoMore struct {
 	stripK  string      // what the strip shows
 	rise    float64     // how far the sheet has come up (0..1): it slides in
 	riseJob frameJob
+	bg      *image.RGBA // the sheet without its cards, drawn once
+	part    *image.RGBA // the sheet's part, reused from frame to frame
+	spans   [][]ovSpan  // where the sheet has ink (the same every frame)
 }
 
 // videoMoreQuery is what's searched for: the title's first six words, without "|" parts.
@@ -61,37 +64,67 @@ func (c *console) videoMoreToggle() {
 	} else {
 		v.ctlUntil = time.Now().Add(ctlShowFor)
 	}
-	if m.open && m.list == nil && !m.loading {
-		m.loading, m.err = true, ""
-		self := strings.TrimPrefix(v.req.item.ID, "yt:")
-		q := videoMoreQuery(v.req.title)
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			defer cancel()
-			ytUserWants("") // the processor goes to this, not to asking ahead
-			vs, err := ytSearch(ctx, q, 16)
-			drawMu.Lock()
-			defer drawMu.Unlock()
-			m.loading = false
-			if err != nil {
-				m.err = shortErr(err)
-				log.Printf("playbox: more videos: %v", err)
-			} else {
-				m.list = m.list[:0]
-				for _, x := range vs {
-					if x.ID != self {
-						m.list = append(m.list, x)
-						votesNeed(x.ID)
-					}
-				}
-			}
-			if c.vid == v {
-				c.videoRedraw()
-			}
-		}()
+	if m.open {
+		c.videoMoreLoad(v)
 	}
 	c.videoRedraw()
 }
+
+// videoMoreLoad fetches the list once: the videos YouTube shows beside this one, else (none,
+// or YouTube refused) a search for its title. Also asked a few seconds into a video, so the
+// sheet opens full. Caller holds drawMu.
+func (c *console) videoMoreLoad(v *videoPlayer) {
+	m := &v.more
+	if m.list != nil || m.loading || v.req.item.Type != "youtube" {
+		return
+	}
+	m.loading, m.err = true, ""
+	self := strings.TrimPrefix(v.req.item.ID, "yt:")
+	q := videoMoreQuery(v.req.title)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		var vs []ytVideo
+		err := fmt.Errorf("not asked in tests")
+		if runYtdlpHook == nil || relatedInTests { // tests fake yt-dlp: no real YouTube calls
+			vs, err = ytRelatedHook(ctx, self)
+		}
+		if err != nil || len(vs) < 3 {
+			log.Printf("playbox: more videos: beside it: %d (%v): a search instead", len(vs), err)
+			ytUserWants("") // the processor goes to this, not to asking ahead
+			var found []ytVideo
+			if found, err = ytSearch(ctx, q, 16); err == nil {
+				vs = append(vs, found...)
+			}
+		}
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		m.loading = false
+		if err != nil && len(vs) == 0 {
+			m.err = shortErr(err)
+			log.Printf("playbox: more videos: %v", err)
+		} else {
+			m.list = []ytVideo{}
+			seen := map[string]bool{self: true}
+			for _, x := range vs {
+				if !seen[x.ID] {
+					seen[x.ID] = true
+					m.list = append(m.list, x)
+					votesNeed(x.ID)
+				}
+			}
+		}
+		if c.vid == v && m.open {
+			c.videoRedraw()
+		}
+	}()
+}
+
+// ytRelatedHook is ytRelated; tests replace it (and set relatedInTests).
+var (
+	ytRelatedHook  = ytRelated
+	relatedInTests bool
+)
 
 // videoMoreTap plays a video from the sheet (v:more:<i>).
 func (c *console) videoMoreTap(id string) bool {
@@ -134,6 +167,23 @@ func (c *console) videoMoreKey() string {
 	return fmt.Sprint("more", v.more.loading, v.more.err, len(v.more.list), v.more.off, thumbs, v.more.rise)
 }
 
+// videoMoreFrame draws the sheet's rows alone (a slide or its rise): the rest of the screen
+// didn't change. Caller holds drawMu.
+func (c *console) videoMoreFrame() {
+	v := c.vid
+	if v == nil || c.mode != modeVideo || !c.screenOn || c.locked || c.pinMode != "" || c.alarm != "" {
+		return
+	}
+	key := c.videoOverlayKey()
+	parts := v.overlay
+	if key == "" || key != v.ovKey || parts == nil {
+		parts = c.videoOverlay()
+		v.overlay, v.ovKey = parts, key
+		v.ovBuilds++
+	}
+	c.videoRecompose(c.s.fbH-moreSheetH, c.s.fbH, parts)
+}
+
 // videoMoreRise slides the sheet up from the bottom edge (about a fifth of a second, easing
 // out), one step a frame. Caller holds drawMu.
 func (c *console) videoMoreRise() {
@@ -152,7 +202,7 @@ func (c *console) videoMoreRise() {
 		}
 		k := min(time.Since(t0).Seconds()/(0.22*animScale), 1)
 		m.rise = 1 - (1-k)*(1-k)*(1-k)
-		c.videoRedraw()
+		c.videoMoreFrame()
 		if k < 1 {
 			c.onFrame(&m.riseJob, step)
 		}
@@ -227,12 +277,28 @@ func (c *console) videoMoreParts() []*ovPart {
 		rise = 1
 	}
 	top := H - int(float64(moreSheetH)*rise)
-	p := newOvPart(W, moreSheetH, 0, top)
-	ovRound(p.img, image.Rect(40, 0, W-40, moreSheetH+60), 40, moreBG)
-	ovText(p.img, f.title, 90, 70, "More videos", false)
+	// The sheet's own picture (rounded top, title, chevron) is drawn once and copied into a
+	// part kept from frame to frame: a slide frame is copies only (it was a new 3.6 MB part
+	// with a round shape drawn over it every frame: the slide lagged).
+	m := &v.more
+	if m.bg == nil || m.bg.Rect.Dx() != W {
+		m.bg = image.NewRGBA(image.Rect(0, 0, W, moreSheetH))
+		ovRound(m.bg, image.Rect(40, 0, W-40, moreSheetH+60), 40, moreBG)
+		ovText(m.bg, f.title, 90, 70, "More videos", false)
+		line(m.bg, W-130, 30, W-100, 60, 5, ovWhite) // a chevron down: close
+		line(m.bg, W-100, 60, W-70, 30, 5, ovWhite)
+		m.part, m.spans = nil, nil
+	}
+	if m.part == nil {
+		m.part = image.NewRGBA(m.bg.Rect)
+	}
+	if len(m.list) > 0 && !m.loading && m.err == "" {
+		copy(m.part.Pix[:110*m.part.Stride], m.bg.Pix) // the header: the cards cover the rest
+	} else {
+		copy(m.part.Pix, m.bg.Pix)
+	}
+	p := &ovPart{img: m.part, y: top}
 	v.buttons = append(v.buttons, button{"v:more", image.Rect(W-200, top, W-40, top+110)})
-	line(p.img, W-130, 30, W-100, 60, 5, ovWhite) // a chevron down: close
-	line(p.img, W-100, 60, W-70, 30, 5, ovWhite)
 	switch {
 	case v.more.loading:
 		ovText(p.img, f.headline, 90, 200, "Finding videos like this one…", false)
@@ -258,12 +324,15 @@ func (c *console) videoMoreParts() []*ovPart {
 		}
 	}
 	// Only the rounded top needs looking at: below it the sheet is solid from edge to edge.
-	full := p.img
-	p.img = full.SubImage(image.Rect(0, 0, W, 48)).(*image.RGBA)
-	p.seal()
-	p.img = full
-	for y := 48; y < moreSheetH; y++ {
-		p.spans = append(p.spans, []ovSpan{{40, W - 40}})
+	// Worked out once (the top never changes).
+	if m.spans == nil {
+		q := &ovPart{img: m.bg.SubImage(image.Rect(0, 0, W, 48)).(*image.RGBA)}
+		q.seal()
+		m.spans = q.spans
+		for y := 48; y < moreSheetH; y++ {
+			m.spans = append(m.spans, []ovSpan{{40, W - 40}})
+		}
 	}
+	p.spans = m.spans
 	return []*ovPart{p}
 }

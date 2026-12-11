@@ -89,7 +89,7 @@ func TestParseInfoCaptionsAndChapters(t *testing.T) {
 		ids = append(ids, s.ID+"="+s.URL)
 	}
 	got := strings.Join(ids, " ")
-	if got != "yt:fr=own-fr yt-auto:en=auto-en yt-auto:en-orig=auto-en-orig" {
+	if got != "yt:fr=own-fr yt-auto:en-orig=auto-en-orig" { // one English: the original track
 		t.Fatalf("captions: %s", got)
 	}
 }

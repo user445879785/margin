@@ -57,7 +57,7 @@ func ytInnerNext(ctx context.Context, body map[string]any) ([]byte, error) {
 
 // ytCommentsFirst asks for a video's first page of comments.
 func ytCommentsFirst(ctx context.Context, id string) (*ytComments, error) {
-	b, err := ytInnerNext(ctx, map[string]any{"videoId": id})
+	b, err := ytWatchNext(ctx, id)
 	if err != nil {
 		return nil, err
 	}

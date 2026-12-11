@@ -787,12 +787,19 @@ func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
 		// Android's seekTo lands on the keyframe before the target, which in a film can be
 		// several seconds early: anything from 12 s before to 2 s after counts, once the
 		// helper has had a moment to take the seek (so the old position isn't taken for it).
-		near := pos > h.target-12 && pos < h.target+2 && now.Sub(h.seekAt) > 400*time.Millisecond
-		if h.keepPaused && near || !h.keepPaused && near && moving || now.Sub(h.seekAt) > 20*time.Second && (moving || h.keepPaused) {
+		// A film playing again 1.5 s after the seek counts whatever position it reports (a
+		// converted stream's helper can count from elsewhere: the player stayed on "seeking",
+		// its spinner and buttons stuck over a playing film until pause and play, 2026-12-11).
+		since := now.Sub(h.seekAt)
+		near := pos > h.target-12 && pos < h.target+2 && since > 400*time.Millisecond
+		if h.keepPaused && near || !h.keepPaused && near && moving ||
+			!h.keepPaused && playing && moving && since > 1500*time.Millisecond ||
+			since > 20*time.Second && (moving || h.keepPaused) {
 			v.state, v.pos = "playing", pos
 			if h.keepPaused {
 				v.state = "paused"
 			}
+			c.videoSeekDone(v)
 			c.videoRedraw()
 		}
 	case "playing":

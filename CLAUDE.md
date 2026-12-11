@@ -1595,6 +1595,27 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       island). `margin-init ytsocial <id> [channel]` and `margin-init hwplay <file> 10 mini`
       (screencaps /data/condor/mini-{a,b,c}.png) test these from the bridge. **Not verified on the
       tablet yet; the mini layer's turn (SurfaceFlinger's matrix order) is the main unknown.**
+- [x] **Player: seek bar at the finger, previews ahead, related videos, subtitle style (2026-12-11,
+      video.go, video_gestures.go, video_more.go, video_substyle.go, youtube_related.go, hwvideo.go;
+      user: progress bar and preview slow, More videos unrelated and laggy, auto captions, subtitle
+      settings, play triangle off-centre, play button stuck after a seek).** Seek bar: the line is
+      its own thin part (videoTrackPart, fills not round shapes), the capsules keep the playing time
+      while the finger slides, the preview's box is drawn once, and a frame recomposes only the
+      preview's and the line's rows: 7.4 → 1.5 ms a frame on the PC (TestScrubFrameSpeed,
+      MARGIN_SPEED=1); blendPartRows clips spans once and blends two channels at a time. Previews:
+      10 s into a film every picture is fetched in the background, nearest first, ffmpeg at nice 19
+      (videoPreviewsAhead, one worker; the finger's stretch first). Seeking: no play/pause button
+      while it loads (spinner only); on the video chip a film playing again 1.5 s after a seek counts
+      as there whatever position it reports (it stayed "seeking" with its buttons stuck); controls go
+      1.5 s after (videoSeekDone). Play triangle centred (iconPlayTriangle, all callers). More videos:
+      YouTube's own up-next list from /youtubei/v1/next (compactVideoRenderer and lockupViewModel,
+      shared with comments, kept 10 min), a search only if that fails; loaded 3 s into a video; the
+      sheet's picture is kept and a slide/rise redraws only its rows (videoMoreFrame). Captions: the
+      automatic track is matched on the language's root ("en-US" spoken = "en"/"en-orig"), else the
+      original track, else English; one per language. ⚙ > Subtitle style (or CC > Style): size,
+      colour, background (shadow, dark box, black box, outline), font (Inter, Inter Bold, Serif,
+      Sans, Mono), timing ±0.25 s (pbSettings SubSize/SubColour/SubBG/SubFont/SubDelay).
+      `margin-init ytsocial` also lists the related videos. **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
