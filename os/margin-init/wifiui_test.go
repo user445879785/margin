@@ -96,3 +96,48 @@ func TestWifiPaneJoins(t *testing.T) {
 		t.Fatal("cancel should close the password card")
 	}
 }
+
+// The switch turns Wi-Fi off even while it's still connecting (a reconnect that waits long on
+// a network with no DHCP/DNS used to make every tap do nothing, 2026-12-11).
+func TestWifiSwitchOffWhileConnecting(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	offs := make(chan bool, 4)
+	old := wifiCmd
+	wifiCmd = func(args ...string) ([]byte, error) {
+		if args[0] == "off" {
+			offs <- true
+		}
+		return nil, nil
+	}
+	defer func() { wifiCmd = old }()
+	c.setMode(modeSettings)
+	c.setPane = "wifi"
+	c.wifiBusy = true // a reconnect still running
+	c.showPage()
+	tapButton(t, c, "wifi:switch")
+	if !c.wifi.stopping {
+		t.Fatal("the tap didn't start turning Wi-Fi off")
+	}
+	shot(t, c, "settings-wifi-turning-off")
+	drawMu.Unlock()
+	select {
+	case <-offs:
+	case <-time.After(3 * time.Second):
+		drawMu.Lock()
+		t.Fatal("wifi off never ran")
+	}
+	for end := time.Now().Add(3 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		drawMu.Lock()
+		done := !c.wifi.stopping && !c.wifiBusy
+		drawMu.Unlock()
+		if done {
+			break
+		}
+	}
+	drawMu.Lock()
+	if c.wifi.stopping || c.wifiBusy {
+		t.Fatal("still busy after turning off")
+	}
+}

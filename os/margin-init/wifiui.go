@@ -33,6 +33,7 @@ type wifiUI struct {
 	typing   bool   // its password field has the keyboard
 	pass     string
 	joining  string // the network being joined now
+	stopping bool   // "wifi off" running
 	msg      string // how the last join went, if it didn't
 }
 
@@ -142,7 +143,9 @@ func (c *console) wifiJoin(ssid, pass string) {
 
 // wifiOff turns Wi-Fi off in the background. Caller holds drawMu.
 func (c *console) wifiOff() {
-	c.wifiBusy = true
+	w := &c.wifi
+	w.stopping, w.joining, w.msg = true, "", ""
+	c.wifiRedraw()
 	go func() {
 		out, err := wifiCmd("off")
 		if err != nil {
@@ -150,7 +153,7 @@ func (c *console) wifiOff() {
 		}
 		drawMu.Lock()
 		defer drawMu.Unlock()
-		c.wifiBusy = false
+		w.stopping, c.wifiBusy = false, false
 		c.drawBar()
 		c.wifiRedraw()
 	}()
@@ -168,8 +171,11 @@ func (c *console) wifiTap(id string) bool {
 	switch {
 	case id == "wifi:switch":
 		switch {
-		case w.joining != "" || c.wifiBusy:
-		case wifiAddr() != "":
+		case w.stopping:
+		case wifiAddr() != "" || w.joining != "" || c.wifiBusy:
+			// on, or still connecting: off at once ("wifi off" kills the supplicant and DHCP,
+			// which ends a join or reconnect still waiting; before, taps did nothing until it
+			// gave up, 2026-12-11 "I can't disable wifi")
 			c.wifiOff()
 		case savedSSID() != "":
 			c.wifiBusy = true
@@ -299,7 +305,7 @@ func (c *console) wifiPane(p *page, x, y, pw int) int {
 	}
 
 	ssid, ip := savedSSID(), wifiAddr()
-	on := ip != "" || c.wifiBusy || w.joining != ""
+	on := (ip != "" || c.wifiBusy || w.joining != "") && !w.stopping
 	rows := groupRows(img, x, y, pw, 1, rh)
 	apText(img, f.body, rows[0].Min.X+30, rows[0].Min.Y+56, apLabel, "Wi-Fi")
 	iosSwitch(img, rows[0].Max.X-24, (rows[0].Min.Y+rows[0].Max.Y)/2, on, apDark)
@@ -309,6 +315,8 @@ func (c *console) wifiPane(p *page, x, y, pw int) int {
 	// The network it's on (or joining, or saved).
 	cur, state := ssid, "Not Connected"
 	switch {
+	case w.stopping:
+		state = "Turning Off…"
 	case w.joining != "":
 		cur, state = w.joining, "Joining…"
 	case c.wifiBusy && ip == "":
