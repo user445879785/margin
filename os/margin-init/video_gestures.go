@@ -8,6 +8,7 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"margin-init/ui"
@@ -34,10 +35,12 @@ const (
 
 // videoPreview keeps the timeline's preview pictures, one per stretch of the film.
 type videoPreview struct {
-	pics map[int]*image.RGBA // stretch → picture (nil: it couldn't be had)
-	want int                 // the stretch the finger is on
-	busy bool                // a picture is being fetched
-	gen  int                 // counts pictures that arrived (the overlay's key)
+	pics  map[int]*image.RGBA // stretch → picture (nil: it couldn't be had)
+	want  int                 // the stretch the finger is on
+	busy  bool                // a picture is being fetched
+	gen   int                 // counts pictures that arrived (the overlay's key)
+	box   *image.RGBA         // the preview's rounded box, drawn once per size
+	ahead bool                // every picture is being fetched (10 s into the film)
 }
 
 // previewStep is the length of a stretch: one picture for every ~1% of the film.
@@ -58,39 +61,85 @@ func (c *console) videoWantPreview(v *videoPlayer, t float64) {
 	if v.probe == nil || v.probe.duration <= 0 || v.url == "" || previewGrab == nil {
 		return
 	}
+	v.prev.want = int(t / previewStep(v.probe.duration))
+	c.videoPreviewWorker(v)
+}
+
+// videoPreviewsAhead: 10 s into a film every preview picture is fetched in the background,
+// nearest to where it plays first, so a slide finds them ready (2026-12-11, user: "the preview
+// images should start loading when 10 s in the video so if I move they're ready"). Called by
+// the player's ticker. Caller holds drawMu.
+func (c *console) videoPreviewsAhead(v *videoPlayer) {
+	if v.prev.ahead || v.state != "playing" || time.Since(v.loadAt) < 10*time.Second ||
+		v.probe == nil || v.probe.duration <= 0 || v.url == "" || previewGrab == nil {
+		return
+	}
+	v.prev.ahead = true
+	c.videoPreviewWorker(v)
+}
+
+// videoPreviewNext: the stretch to fetch next: the finger's while it slides, else (once
+// ahead) the missing one nearest to where the film is; -1 = none. Caller holds drawMu.
+func videoPreviewNext(v *videoPlayer) int {
+	if v.probe == nil || v.probe.duration <= 0 {
+		return -1
+	}
+	if v.scrub >= 0 {
+		if _, have := v.prev.pics[v.prev.want]; !have {
+			return v.prev.want
+		}
+	}
+	if !v.prev.ahead {
+		return -1
+	}
 	step := previewStep(v.probe.duration)
-	v.prev.want = int(t / step)
+	n := int(v.probe.duration/step) + 1
+	at := int(v.pos / step)
+	for d := 0; d <= n; d++ {
+		for _, k := range []int{at + d, at - d} {
+			if k < 0 || k >= n {
+				continue
+			}
+			if _, have := v.prev.pics[k]; !have {
+				return k
+			}
+		}
+	}
+	return -1
+}
+
+// videoPreviewWorker starts the one goroutine fetching preview pictures, if it isn't running.
+// Caller holds drawMu.
+func (c *console) videoPreviewWorker(v *videoPlayer) {
 	if v.prev.pics == nil {
 		v.prev.pics = map[int]*image.RGBA{}
 	}
-	if _, ok := v.prev.pics[v.prev.want]; ok || v.prev.busy {
+	if v.prev.busy || videoPreviewNext(v) < 0 {
 		return
 	}
 	v.prev.busy = true
 	go func() {
 		for {
 			drawMu.Lock()
-			k := v.prev.want
-			_, have := v.prev.pics[k]
-			if c.vid != v || have || v.ctx.Err() != nil {
+			k := videoPreviewNext(v)
+			if c.vid != v || k < 0 || v.ctx.Err() != nil {
 				v.prev.busy = false
 				drawMu.Unlock()
 				return
 			}
-			url, w, h := v.url, 0, 0
-			w, h = previewSize(v.probe)
+			url, step := v.url, previewStep(v.probe.duration)
+			w, h := previewSize(v.probe)
 			drawMu.Unlock()
 
 			img := previewGrab(v.ctx, url, (float64(k)+0.5)*step, w, h)
 
 			drawMu.Lock()
-			if len(v.prev.pics) > 200 { // a long film slid end to end: start again
-				v.prev.pics = map[int]*image.RGBA{}
-			}
-			v.prev.pics[k] = img
-			v.prev.gen++
-			if c.vid == v && v.scrub >= 0 && img != nil {
-				c.onFrame(&v.gest, func() { c.videoGestureFrame("scrub") })
+			if c.vid == v {
+				v.prev.pics[k] = img
+				v.prev.gen++
+				if v.scrub >= 0 && img != nil && k == v.prev.want {
+					c.onFrame(&v.gest, func() { c.videoGestureFrame("scrub") })
+				}
 			}
 			drawMu.Unlock()
 		}
@@ -115,6 +164,8 @@ var previewGrab = func(ctx context.Context, url string, t float64, w, h int) *im
 	if cmd.Start() != nil {
 		return nil
 	}
+	// Below the film: decoding the picture keeps the processor first.
+	syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, 19)
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	_, err = io.ReadFull(out, img.Pix)
 	cmd.Process.Kill()
@@ -144,8 +195,10 @@ func (c *console) videoGestureFrame(kind string) {
 	H := c.s.fbH
 	y0, y1 := 0, H
 	switch kind {
-	case "scrub": // the bottom bar and the preview over it
-		y0 = H - 200 - 320 - 140
+	case "scrub": // the preview's rows, then the line's (the capsules between don't change)
+		_, ph := previewSize(v.probe)
+		c.videoRecompose(H-200-20-ph-16-76, H-200, parts)
+		y0, y1 = H-ovTrackY-30, H-ovTrackY+30
 	case "bar": // only the bar's own rows
 		y0, y1 = (H-barH)/2, (H+barH)/2
 	}
@@ -265,7 +318,13 @@ func (c *console) videoGestureParts() []*ovPart {
 		key := fmt.Sprint(int(v.scrub*4), pic != nil, x, label)
 		parts = append(parts, c.ovKeep("preview", key, func(func(string, image.Rectangle)) *ovPart {
 			p := newOvPart(pw, ph, x, H-200-ph-20)
-			ovRound(p.img, p.img.Rect, 24, color.RGBA{0, 0, 0, 190})
+			// The rounded box is drawn once per size and copied (a round shape per frame cost
+			// more than the rest of the frame).
+			if b := v.prev.box; b == nil || b.Rect.Dx() != pw || b.Rect.Dy() != ph {
+				v.prev.box = image.NewRGBA(image.Rect(0, 0, pw, ph))
+				ovRound(v.prev.box, v.prev.box.Rect, 24, color.RGBA{0, 0, 0, 190})
+			}
+			copy(p.img.Pix, v.prev.box.Pix)
 			if pic != nil {
 				px := (pw - w) / 2
 				for yy := 0; yy < h; yy++ {
@@ -278,13 +337,20 @@ func (c *console) videoGestureParts() []*ovPart {
 	}
 	if v.menuOpen {
 		rows := c.videoMenuRows()
-		parts = append(parts, c.ovKeep("menu", fmt.Sprint(rows), func(add func(string, image.Rectangle)) *ovPart {
+		parts = append(parts, c.ovKeep("menu", fmt.Sprint(rows, v.menuPage), func(add func(string, image.Rectangle)) *ovPart {
 			ph := 40 + 90 + menuRow*len(rows) + 30
 			x0, y0 := (W-menuW)/2, max((H-ph)/2, 20)
+			if v.menuPage == "subs" { // at the top: the subtitle shows under it in its new style
+				y0 = 20
+			}
 			p := newOvPart(menuW, ph, x0, y0)
 			ovRound(p.img, p.img.Rect, 40, ovGlass)
 			ovRound(p.img, p.img.Rect, 40, ovGlass) // twice: reads over a bright film
-			ovText(p.img, f.title, 50, 40+62, "Settings", false)
+			title := "Settings"
+			if v.menuPage == "subs" {
+				title = "Subtitle style"
+			}
+			ovText(p.img, f.title, 50, 40+62, title, false)
 			ovCircle(p.img, menuW-80, 40+45, 36, ovGlass)
 			line(p.img, menuW-94, 40+31, menuW-66, 40+59, 5, ovWhite)
 			line(p.img, menuW-66, 40+31, menuW-94, 40+59, 5, ovWhite)
@@ -298,7 +364,7 @@ func (c *console) videoGestureParts() []*ovPart {
 				}
 				ovText(p.img, f.headline, rr.Min.X+30, rr.Min.Y+56, r.name, false)
 				val := r.value
-				if r.id != "" {
+				if r.id != "" && !strings.HasPrefix(r.name, "‹") {
 					val += "  ›"
 				}
 				val = clip(f.headline, val, menuW-460)
@@ -316,6 +382,9 @@ type videoMenuRow struct{ name, value, id string }
 // videoMenuRows: the settings panel's rows (id "" = information only). Caller holds drawMu.
 func (c *console) videoMenuRows() []videoMenuRow {
 	v := c.vid
+	if v.menuPage == "subs" {
+		return c.videoSubStyleRows()
+	}
 	var rows []videoMenuRow
 	if q := c.videoQualityLabel(); q != "" {
 		rows = append(rows, videoMenuRow{"Quality", q, "v:m:quality"})
@@ -331,6 +400,8 @@ func (c *console) videoMenuRows() []videoMenuRow {
 	} else {
 		rows = append(rows, videoMenuRow{"Subtitles", "None for this video", ""})
 	}
+	st := subStyleNow()
+	rows = append(rows, videoMenuRow{"Subtitle style", subSizes[st.size].name + " · " + subColours[st.colour].name + " · " + subBGs[st.bg], "v:m:subs"})
 	rows = append(rows, videoMenuRow{"Speed", strconv.FormatFloat(v.speed, 'g', -1, 64) + "×", "v:m:speed"})
 	// Sound: the earbuds get it only from the video chip (Android's sound goes to them).
 	switch {
@@ -390,10 +461,18 @@ func (c *console) videoMenuRows() []videoMenuRow {
 // videoMenuTap handles the panel's rows. Caller holds drawMu.
 func (c *console) videoMenuTap(id string) bool {
 	v := c.vid
+	if c.videoSubStyleTap(id) {
+		return true
+	}
 	switch id {
 	case "v:menu":
 		v.menuOpen = !v.menuOpen
 		v.qualityOpen = false
+		v.menuPage = ""
+	case "v:m:subs":
+		v.menuPage = "subs"
+	case "v:m:back":
+		v.menuPage = ""
 	case "v:m:quality":
 		v.menuOpen, v.qualityOpen = false, true
 	case "v:m:cc":
@@ -461,9 +540,9 @@ func (c *console) videoCCParts() []*ovPart {
 		langs = langs[:8]
 	}
 	const rowH, pad, pw = 96, 24, 560
-	ph := pad*2 + 70 + rowH*len(langs)
+	ph := pad*2 + 70 + rowH*(len(langs)+1)
 	x0, y0 := W-40-pw, 150
-	return []*ovPart{c.ovKeep("cclist", fmt.Sprint(v.subLang, langs), func(add func(string, image.Rectangle)) *ovPart {
+	return []*ovPart{c.ovKeep("cclist", fmt.Sprint(v.subLang, langs, subStyleNow().key()), func(add func(string, image.Rectangle)) *ovPart {
 		p := newOvPart(pw, ph, x0, y0)
 		ovRound(p.img, p.img.Rect, 36, ovGlass)
 		ovRound(p.img, p.img.Rect, 36, ovGlass)
@@ -484,6 +563,13 @@ func (c *console) videoCCParts() []*ovPart {
 			ovText(p.img, f.headline, r.Min.X+28, r.Min.Y+58, clip(f.headline, name, pw-160), false)
 			add("v:c:"+strconv.Itoa(i), r.Add(image.Pt(x0, y0)))
 		}
+		ry := pad + 70 + rowH*len(langs)
+		r := image.Rect(pad, ry, pw-pad, ry+rowH-8)
+		ovText(p.img, f.headline, r.Min.X+28, r.Min.Y+58, "Style", false)
+		st := subStyleNow()
+		val := subSizes[st.size].name + "  ›"
+		ovText(p.img, f.headline, r.Max.X-28-ui.TextWidth(f.headline, val), r.Min.Y+58, val, false)
+		add("v:c:style", r.Add(image.Pt(x0, y0)))
 		return p.seal()
 	})}
 }

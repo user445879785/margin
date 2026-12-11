@@ -21,6 +21,15 @@ func runYtSocial(args []string) int {
 	defer cancel()
 	code := 0
 	t0 := time.Now()
+	if rel, err := ytRelated(ctx, id); err != nil {
+		fmt.Printf("related: FAILED after %.1f s: %v\n", time.Since(t0).Seconds(), err)
+	} else {
+		fmt.Printf("related: %d in %.1f s\n", len(rel), time.Since(t0).Seconds())
+		for i, r := range rel[:min(len(rel), 6)] {
+			fmt.Printf("  %d. %s | %s | %s | %d views | %s\n", i+1, r.ID, r.Title, r.Channel, r.Views, clockText(r.Duration))
+		}
+	}
+	t0 = time.Now()
 	cs, err := ytCommentsFirst(ctx, id)
 	if err != nil {
 		fmt.Printf("comments: FAILED after %.1f s: %v\n", time.Since(t0).Seconds(), err)

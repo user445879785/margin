@@ -25,6 +25,9 @@ func TestVideoControlsShot(t *testing.T) {
 	c.videoCompose()
 	if out := os.Getenv("MARGIN_SHOTS"); out != "" {
 		screenPNG(t, c.s, filepath.Join(out, "player-controls.png"))
+		v.state = "paused"
+		c.videoCompose()
+		screenPNG(t, c.s, filepath.Join(out, "player-paused.png"))
 	}
 }
 

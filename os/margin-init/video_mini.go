@@ -172,7 +172,7 @@ func (c *console) videoMiniDraw() {
 	ui.DrawText(card, f.caption, 24, by+30, sideGrey, visual(clip(f.caption, v.req.yt.Channel, tw)))
 	px := r.Dx() - 140
 	if v.state == "paused" || v.state == "ended" {
-		iconPlayTriangle(card, px+4, by, 20, ovWhite)
+		iconPlayTriangle(card, px, by, 20, ovWhite)
 	} else {
 		ui.Fill(card, image.Rect(px-12, by-20, px-4, by+20), ovWhite)
 		ui.Fill(card, image.Rect(px+6, by-20, px+14, by+20), ovWhite)

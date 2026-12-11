@@ -569,7 +569,7 @@ func drawIsland(img *image.RGBA, r image.Rectangle, a *listenPlayer) {
 		ui.RoundRect(img, image.Rect(cx-11, cy-14, cx-4, cy+14), 2, white)
 		ui.RoundRect(img, image.Rect(cx+4, cy-14, cx+11, cy+14), 2, white)
 	} else {
-		iconPlayTriangle(img, cx+3, cy, 16, white)
+		iconPlayTriangle(img, cx, cy, 16, white)
 	}
 }
 

@@ -658,18 +658,40 @@ func subRefs(m map[string][]ytSubtitleRef, spoken string, auto bool) []addonSubt
 	}
 	sort.Strings(langs)
 	var out []addonSubtitle
+	root := func(l string) string {
+		r, _, _ := strings.Cut(strings.TrimSuffix(l, "-orig"), "-")
+		return strings.ToLower(r)
+	}
+	// The spoken language, matched on its root ("en-US" spoken, "en" or "en-orig" captions).
+	keep := func(l string) bool {
+		if spoken != "" {
+			return root(l) == root(spoken)
+		}
+		return strings.HasSuffix(l, "-orig")
+	}
+	if auto {
+		found := false
+		for _, l := range langs {
+			found = found || keep(l)
+		}
+		if !found { // nothing matched: YouTube's original track, else English (2026-12-11, user:
+			// "add the auto generated subtitles by YouTube when none are there")
+			keep = func(l string) bool { return strings.HasSuffix(l, "-orig") }
+			for _, l := range langs {
+				found = found || keep(l)
+			}
+			if !found {
+				keep = func(l string) bool { return l == "en" }
+			}
+		}
+	}
 	for _, l := range langs {
 		if l == "live_chat" {
 			continue
 		}
 		base := strings.TrimSuffix(l, "-orig")
-		if auto {
-			if spoken != "" && base != spoken && !strings.HasPrefix(base, spoken+"-") {
-				continue
-			}
-			if spoken == "" && !strings.HasSuffix(l, "-orig") {
-				continue
-			}
+		if auto && !keep(l) {
+			continue
 		}
 		for _, r := range m[l] {
 			if r.Ext != "vtt" || r.URL == "" || auto && strings.Contains(r.URL, "tlang=") {
@@ -679,7 +701,19 @@ func subRefs(m map[string][]ytSubtitleRef, spoken string, auto bool) []addonSubt
 			if auto {
 				id = "yt-auto:" + l
 			}
-			out = append(out, addonSubtitle{ID: id, URL: r.URL, Lang: base})
+			sub := addonSubtitle{ID: id, URL: r.URL, Lang: base}
+			dup := -1
+			for k := range out {
+				if auto && out[k].Lang == base {
+					dup = k
+				}
+			}
+			switch {
+			case dup < 0:
+				out = append(out, sub)
+			case strings.HasSuffix(l, "-orig"): // the original track beats a copy of it
+				out[dup] = sub
+			}
 			break
 		}
 	}

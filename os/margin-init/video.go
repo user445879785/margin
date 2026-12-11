@@ -161,6 +161,7 @@ type videoPlayer struct {
 	barVal                int
 	barUntil              time.Time
 	menuOpen              bool         // the ⚙ settings panel (video_gestures.go)
+	menuPage              string       // its page: "" (settings) or "subs" (subtitle style)
 	side                  videoSide    // the comments beside the film (video_side.go)
 	mini                  bool         // shrunk to a corner over Playbox's pages (video_mini.go)
 	miniPart              *ovPart      // the mini card as last drawn (on the controls layer)
@@ -1461,6 +1462,7 @@ func (c *console) videoFrames(v *videoPlayer, run *videoRun) {
 		}
 		if v.state == "starting" || v.state == "seeking" {
 			v.state = "playing"
+			c.videoSeekDone(v)
 		}
 		if v.pauseNext { // a seek while paused: this frame, then paused again
 			v.pauseNext = false
@@ -1639,6 +1641,10 @@ func (c *console) videoTicker(v *videoPlayer) {
 				c.hwTick(v)
 				wait = 100 * time.Millisecond
 			}
+			c.videoPreviewsAhead(v)
+			if v.state == "playing" && time.Since(v.loadAt) > 3*time.Second {
+				c.videoMoreLoad(v) // ready before the sheet opens
+			}
 			switch {
 			case v.frame == nil && v.state != "failed" || v.state == "seeking" || v.state == "starting":
 				// The spinner alone at every step; the text (and everything live) 4 times a second.
@@ -1805,6 +1811,16 @@ func (c *console) videoSeek(t float64) {
 	v.ctlUntil = time.Now().Add(ctlShowFor)
 }
 
+// videoSeekDone: the film plays (or holds) at its new place: the controls go away soon, as
+// nobody asked for them since the finger lifted. Caller holds drawMu.
+func (c *console) videoSeekDone(v *videoPlayer) {
+	if v.state == "playing" && v.controls && !v.touch.down {
+		if soon := time.Now().Add(1500 * time.Millisecond); v.ctlUntil.After(soon) {
+			v.ctlUntil = soon
+		}
+	}
+}
+
 // videoSeekHook, in tests, takes a seek instead of doing it.
 var videoSeekHook func(float64)
 
@@ -1887,6 +1903,11 @@ func (c *console) videoTap(id string) {
 			c.videoSwitchSource(v.qualityList[k])
 			return
 		}
+		c.videoRedraw()
+		return
+	}
+	if id == "v:c:style" { // the CC list's last row: the style page of the settings panel
+		v.ccOpen, v.menuOpen, v.menuPage = false, true, "subs"
 		c.videoRedraw()
 		return
 	}
@@ -2037,7 +2058,7 @@ func (c *console) videoTouch(p TouchPoint) {
 				t.kind, t.moved, t.startVal = "more", true, v.more.off
 			}
 			v.more.off = c.videoMoreClamp(t.startVal - dx)
-			c.onFrame(&v.gest, c.videoRedraw)
+			c.onFrame(&v.gest, c.videoMoreFrame)
 			return
 		}
 		if t.kind == "scrub" { // follows the finger from the first pixel (no slop)
@@ -2086,7 +2107,7 @@ func (c *console) videoTouch(p TouchPoint) {
 		if t.kind == "more" {
 			v.gest.flush()
 			if vel := -t.velX(); abs(int(vel)) > 200 {
-				c.videoGlide(&v.more.glide, flingMotion(float64(v.more.off), vel, 0, float64(c.videoMoreClamp(1<<30))), func(o int) {
+				c.videoGlideWith(&v.more.glide, c.videoMoreFrame, flingMotion(float64(v.more.off), vel, 0, float64(c.videoMoreClamp(1<<30))), func(o int) {
 					v.more.off = c.videoMoreClamp(o)
 				})
 			}
@@ -2292,6 +2313,45 @@ func (c *console) videoTrack() image.Rectangle {
 	return image.Rect(150, H-ovTrackY-5, W-150, H-ovTrackY+5) // 10 px, almost the whole width
 }
 
+// videoTrackPart is the timeline's line alone, a thin part (redrawn at every frame while a
+// finger slides it, so it's made of fills, not per-pixel round shapes): grey, lighter where
+// the film is downloaded, red where played, gaps at chapters, the red knob. tr in landscape
+// screen pixels; have and kx from tr's left edge (have -1: unknown). Caller holds drawMu.
+func (c *console) videoTrackPart(tr image.Rectangle, have, kx int, dur float64) *ovPart {
+	const knob = 20
+	p := newOvPart(c.videoAreaW(), 2*knob+8, 0, (tr.Min.Y+tr.Max.Y)/2-knob-4)
+	cy := knob + 4
+	r := image.Rect(tr.Min.X, cy-tr.Dy()/2, tr.Max.X, cy+tr.Dy()/2)
+	bar := func(x0, x1 int, col color.RGBA) {
+		if x1 <= x0 {
+			return
+		}
+		rad := r.Dy() / 2
+		ui.Fill(p.img, image.Rect(x0+rad, r.Min.Y, max(x1-rad, x0+rad), r.Max.Y), col)
+		ovCircle(p.img, x0+rad, cy, rad, col)
+		ovCircle(p.img, max(x1-rad, x0+rad), cy, rad, col)
+	}
+	bar(r.Min.X, r.Max.X, color.RGBA{125, 125, 125, 255}) // solid: the caps are blended over the fill
+	if have >= 0 {
+		bar(r.Min.X, r.Min.X+max(have, r.Dy()), color.RGBA{200, 200, 200, 255})
+	}
+	v := c.vid
+	if dur > 0 && len(v.req.chapters) > 1 { // chapters: a gap in the line where each starts
+		for _, ch := range v.req.chapters[1:] {
+			if ch.Start > 0 && ch.Start < dur {
+				x := r.Min.X + int(float64(r.Dx())*ch.Start/dur)
+				ui.Fill(p.img, image.Rect(x-3, r.Min.Y, x+3, r.Max.Y), color.RGBA{})
+			}
+		}
+	}
+	if dur > 0 {
+		x := r.Min.X + kx
+		bar(r.Min.X, max(x, r.Min.X+r.Dy()), ovRed)
+		ovCircle(p.img, x, cy, knob, ovRed)
+	}
+	return p.seal()
+}
+
 // The overlay's bands (landscape): the top row's height and centre, the bottom band's height,
 // and the timeline's centre above the bottom edge. Inside a 16:9 film's picture (60 px of black
 // above and below it on this panel), so nothing hangs into the black bands.
@@ -2438,37 +2498,44 @@ func (c *console) videoOverlay() []*ovPart {
 	if loading {
 		parts = append(parts, c.videoLoadingParts()...)
 	} else if (v.controls || v.state == "paused" || v.state == "ended" || v.state == "failed") && !v.more.open {
-		// The middle: back 10, play or pause, forward 10.
+		// The middle: back 10, play or pause, forward 10. Not while it loads a new place: the
+		// spinner alone shows there, and the film plays by itself when it's ready.
 		midY := H / 2
 		if v.side.open {
 			_, bh := c.videoFilmBox()
 			midY = sideFilmY + min(bh, (W-60)*9/16)/2
 		}
-		parts = append(parts, c.ovKeep("mid", fmt.Sprint(v.state == "paused" || v.state == "ended" || v.state == "failed", W, midY), func(add func(string, image.Rectangle)) *ovPart {
-			H := 2 * midY // the buttons' rectangles below are about H/2
-			mid := newOvPart(760, 240, W/2-380, H/2-120)
-			cy := 120
-			ovCircle(mid.img, 150, cy, 64, ovGlass)
-			ovTextCenter(mid.img, f.headline, 150, cy, "−10")
-			ovCircle(mid.img, 380, cy, 86, ovGlass)
-			switch v.state {
-			case "paused", "ended", "failed":
-				iconPlayTriangle(mid.img, 386, cy, 40, ovWhite)
-			default:
-				ui.RoundRect(mid.img, image.Rect(355, cy-36, 371, cy+36), 4, ovWhite)
-				ui.RoundRect(mid.img, image.Rect(389, cy-36, 405, cy+36), 4, ovWhite)
-			}
-			ovCircle(mid.img, 610, cy, 64, ovGlass)
-			ovTextCenter(mid.img, f.headline, 610, cy, "+10")
-			add("v:back", image.Rect(W/2-330, H/2-100, W/2-130, H/2+100))
-			add("v:play", image.Rect(W/2-110, H/2-110, W/2+110, H/2+110))
-			add("v:fwd", image.Rect(W/2+130, H/2-100, W/2+330, H/2+100))
-			return mid.seal()
-		}))
-		// The bottom: the time, the timeline, what's left. Kept while what it shows stays.
+		loadingHere := v.state == "seeking" || v.state == "starting"
+		if !loadingHere && !v.menuOpen && !v.ccOpen { // nothing under the panels shows through
+			parts = append(parts, c.ovKeep("mid", fmt.Sprint(v.state == "paused" || v.state == "ended" || v.state == "failed", W, midY), func(add func(string, image.Rectangle)) *ovPart {
+				H := 2 * midY // the buttons' rectangles below are about H/2
+				mid := newOvPart(760, 240, W/2-380, H/2-120)
+				cy := 120
+				ovCircle(mid.img, 150, cy, 64, ovGlass)
+				ovTextCenter(mid.img, f.headline, 150, cy, "−10")
+				ovCircle(mid.img, 380, cy, 86, ovGlass)
+				switch v.state {
+				case "paused", "ended", "failed":
+					iconPlayTriangle(mid.img, 380, cy, 40, ovWhite)
+				default:
+					ui.RoundRect(mid.img, image.Rect(355, cy-36, 371, cy+36), 4, ovWhite)
+					ui.RoundRect(mid.img, image.Rect(389, cy-36, 405, cy+36), 4, ovWhite)
+				}
+				ovCircle(mid.img, 610, cy, 64, ovGlass)
+				ovTextCenter(mid.img, f.headline, 610, cy, "+10")
+				add("v:back", image.Rect(W/2-330, H/2-100, W/2-130, H/2+100))
+				add("v:play", image.Rect(W/2-110, H/2-110, W/2+110, H/2+110))
+				add("v:fwd", image.Rect(W/2+130, H/2-100, W/2+330, H/2+100))
+				return mid.seal()
+			}))
+		}
+		// The bottom: the time, the timeline, what's left. Kept while what it shows stays. While
+		// a finger is on the line the capsules keep the playing time (the preview shows where the
+		// finger is): only the line's own thin part is drawn again each frame.
 		pos := v.pos
+		kpos := pos // where the knob is
 		if v.scrub >= 0 {
-			pos = v.scrub
+			kpos = v.scrub
 		}
 		dur := 0.0
 		if v.probe != nil {
@@ -2487,13 +2554,17 @@ func (c *console) videoOverlay() []*ovPart {
 		}
 		kx := tr.Min.X
 		if dur > 0 {
-			kx = tr.Min.X + int(float64(tr.Dx())*min(float64(int(pos))/dur, 1)) // whole seconds, as the overlay is kept
+			kp := float64(int(kpos)) // whole seconds while playing, as the overlay is kept
+			if v.scrub >= 0 {
+				kp = kpos // the finger's own place: the knob stays under it
+			}
+			kx = tr.Min.X + int(float64(tr.Dx())*min(kp/dur, 1))
 		}
 		chName := ""
 		if k := chapterAt(v.req.chapters, pos); k >= 0 && dur > 0 && len(v.req.chapters) > 1 {
 			chName = v.req.chapters[k].Title
 		}
-		botKey := fmt.Sprint(clockText(pos), left, have, kx, chName, dur > 0, W)
+		botKey := fmt.Sprint(clockText(pos), left, chName, dur > 0, W)
 		parts = append(parts, c.ovKeep("bottom", botKey, func(add func(string, image.Rectangle)) *ovPart {
 			// The times sit above the line, never on it: played (and the chapter) on the left,
 			// what's left on the right; a thick line across with a round knob.
@@ -2539,28 +2610,10 @@ func (c *console) videoOverlay() []*ovPart {
 				cr := capsule(tp.Max.X+16, label, f.callout)
 				add("v:nextch", cr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
 			}
-			rad := tr.Dy() / 2
-			ovRound(bot.img, tr, rad, color.RGBA{255, 255, 255, 70})
-			if have >= 0 {
-				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, tr.Min.X+max(have, tr.Dy()), tr.Max.Y), rad, color.RGBA{255, 255, 255, 130})
-			}
-			if dur > 0 && len(v.req.chapters) > 1 { // chapters: a gap in the line where each starts
-				for _, ch := range v.req.chapters[1:] {
-					if ch.Start > 0 && ch.Start < dur {
-						x := tr.Min.X + int(float64(tr.Dx())*ch.Start/dur)
-						for yy := tr.Min.Y; yy < tr.Max.Y; yy++ {
-							for xx := x - 3; xx < x+3; xx++ {
-								bot.img.SetRGBA(xx, yy, color.RGBA{})
-							}
-						}
-					}
-				}
-			}
-			if dur > 0 {
-				ovRound(bot.img, image.Rect(tr.Min.X, tr.Min.Y, max(kx, tr.Min.X+tr.Dy()), tr.Max.Y), rad, ovRed)
-				ovCircle(bot.img, kx, (tr.Min.Y+tr.Max.Y)/2, 20, ovRed)
-			}
 			return bot.seal()
+		}))
+		parts = append(parts, c.ovKeep("track", fmt.Sprint(have, kx, len(v.req.chapters), dur > 0, W), func(func(string, image.Rectangle)) *ovPart {
+			return c.videoTrackPart(tr.Add(image.Pt(0, H-ovBotH)), have, kx-tr.Min.X, dur)
 		}))
 		// What isn't right: no sound, a subtitle that didn't load, a failure.
 		note := v.noSound
@@ -2585,13 +2638,16 @@ func (c *console) videoOverlay() []*ovPart {
 		parts = append(parts, c.videoSpinnerPart())
 	}
 	// The subtitle at this time, low on the picture (above the timeline when it shows).
-	if text := cueAt(v.cues, v.pos); text != "" && !loading {
+	if text := cueAt(v.cues, subDelayed(v.pos)); text != "" && !loading && !(v.menuOpen && v.menuPage != "subs") {
 		if text != v.subText || v.subImg == nil || v.subImg.img.Rect.Dx() != W {
 			v.subText, v.subImg = text, c.subtitlePart(text)
 		}
 		sp := *v.subImg
 		sp.y = H - 70 - sp.img.Rect.Dy()
-		if v.controls {
+		switch {
+		case v.menuOpen && v.menuPage == "subs": // between the style page and the timeline
+			sp.y = min(sp.y-170, 940)
+		case v.controls:
 			sp.y -= 170 // just above the time and More videos capsules
 		}
 		parts = append(parts, &sp)
@@ -2651,7 +2707,8 @@ func (c *console) subtitlePart(text string) *ovPart {
 	// White text with a soft shadow, no black block or heavy outline (2026-12-05, the user
 	// didn't like "the font with the black underneath"): Inter SemiBold, a thin dark rim only
 	// where the text meets a bright picture.
-	face := subtitleFace()
+	st := subStyleNow()
+	face := st.face()
 	var lines []string
 	for _, l := range strings.Split(text, "\n") {
 		lines = append(lines, wrapText(face, l, W-300)...)
@@ -2660,15 +2717,15 @@ func (c *console) subtitlePart(text string) *ovPart {
 		lines = lines[len(lines)-3:]
 	}
 	lh := face.Metrics().Height.Ceil() + 6
+	if subBGs[st.bg] != "Shadow" {
+		lh += face.Metrics().Height.Ceil() / 4 // room for the boxes
+	}
 	p := newOvPart(W, lh*len(lines)+24, 0, 0)
 	for i, l := range lines {
 		vl := visual(l)
 		w := ui.TextWidth(face, vl)
 		x, y := (W-w)/2, 10+lh*i+face.Metrics().Ascent.Ceil()
-		for _, d := range [][3]int{{0, 3, 90}, {1, 2, 70}, {-1, 2, 70}, {0, -1, 45}, {1, 0, 45}, {-1, 0, 45}} {
-			ui.DrawText(p.img, face, x+d[0], y+d[1], color.RGBA{0, 0, 0, uint8(d[2])}, vl)
-		}
-		ui.DrawText(p.img, face, x, y, ovWhite, vl)
+		st.drawLine(p.img, face, x, y, vl)
 	}
 	return p.seal()
 }
@@ -2735,9 +2792,9 @@ func (c *console) videoOverlayKey() string {
 	if v.hud != "" && time.Now().Before(v.hudUntil) {
 		hud = v.hud
 	}
-	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
+	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
-		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, v.pos),
+		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, subDelayed(v.pos)), subStyleNow().key(),
 		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey() + c.videoMoreKey() + c.videoStatusKey() + c.sideKey()
 }
 
@@ -2940,26 +2997,31 @@ func blendPartRows(s *Screen, p *ovPart, flip bool, y0, y1 int) {
 			ny = H - 1 - ly
 		}
 		row := dst[ny*ds : ny*ds+W]
+		src := pix[y*p.img.Stride:]
 		for _, sp := range spans {
-			for x := sp.x0; x < sp.x1; x++ {
-				lx := p.x + x
-				if lx < 0 || lx >= W {
-					continue
-				}
-				nx := lx
+			// The span clipped to the screen once, not per pixel.
+			x0, x1 := max(sp.x0, -p.x), min(sp.x1, W-p.x)
+			for x := x0; x < x1; x++ {
+				nx := p.x + x
 				if flip {
-					nx = W - 1 - lx
+					nx = W - 1 - nx
 				}
-				o := y*p.img.Stride + 4*x
-				r, g, b, a := uint32(pix[o]), uint32(pix[o+1]), uint32(pix[o+2]), uint32(pix[o+3])
+				px := binary.LittleEndian.Uint32(src[4*x:]) // one load: A B G R from the top
+				a := px >> 24
+				c := px&0x00ff00 | px&0xff<<16 | px>>16&0xff
 				if a == 255 {
-					row[nx] = r<<16 | g<<8 | b
+					row[nx] = c
 					continue
 				}
+				// premultiplied "over", red and blue together, then green: d*k/255 with
+				// (v + 1 + v>>8) >> 8, exact enough for 8 bits.
 				d := row[nx]
 				k := 255 - a
-				dr, dg, db := d>>16&0xff, d>>8&0xff, d&0xff
-				row[nx] = (r+dr*k/255)<<16 | (g+dg*k/255)<<8 | (b + db*k/255)
+				rb := (d & 0xff00ff) * k
+				rb = (rb + 0x010001 + (rb>>8)&0xff00ff) >> 8 & 0xff00ff
+				g := (d & 0xff00) * k
+				g = (g + 0x0100 + (g>>8)&0xff00) >> 8 & 0xff00
+				row[nx] = c + rb + g
 			}
 		}
 	}

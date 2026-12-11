@@ -401,6 +401,11 @@ func (c *console) videoSideTouch(p TouchPoint, x, y int) bool {
 // videoGlide moves something on its own after the finger lifts (a fling), one step a frame,
 // until the motion ends or a finger stops it (j.drop). Caller holds drawMu.
 func (c *console) videoGlide(j *frameJob, motion func(float64) (float64, bool), set func(int)) {
+	c.videoGlideWith(j, c.videoRedraw, motion, set)
+}
+
+// videoGlideWith is videoGlide drawing each step with draw (only the rows that move).
+func (c *console) videoGlideWith(j *frameJob, draw func(), motion func(float64) (float64, bool), set func(int)) {
 	v := c.vid
 	t0 := time.Now()
 	var step func()
@@ -410,7 +415,7 @@ func (c *console) videoGlide(j *frameJob, motion func(float64) (float64, bool), 
 		}
 		x, done := motion(time.Since(t0).Seconds())
 		set(int(x))
-		c.videoRedraw()
+		draw()
 		if !done {
 			c.onFrame(j, step)
 		}
