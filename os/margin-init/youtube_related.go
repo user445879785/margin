@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -82,7 +83,23 @@ func parseRelated(b []byte, now time.Time) []ytVideo {
 	}
 	var out []ytVideo
 	seen := map[string]bool{}
-	add := func(v ytVideo) {
+	add := func(v ytVideo, raw any) {
+		// Views and age, wherever this form keeps them (bridge 0003: every related video
+		// came with 0 views): the first text with "views" in it, the first with " ago".
+		if v.Views == 0 || v.Uploaded == "" {
+			eachString(raw, func(t string) {
+				l := strings.ToLower(t)
+				for _, part := range strings.Split(l, "•") {
+					part = strings.TrimSpace(part)
+					if m := viewsRe.FindString(part); v.Views == 0 && m != "" {
+						v.Views = parseViews(m)
+					}
+					if v.Uploaded == "" && strings.HasSuffix(part, " ago") {
+						v.Uploaded = agoToDate(part, now)
+					}
+				}
+			})
+		}
 		if len(v.ID) != 11 || seen[v.ID] || v.Title == "" || v.Duration > 0 && v.Duration <= 60 {
 			return
 		}
@@ -94,12 +111,12 @@ func parseRelated(b []byte, now time.Time) []ytVideo {
 		switch o := o.(type) {
 		case map[string]any:
 			if cv, ok := o["compactVideoRenderer"].(map[string]any); ok {
-				add(compactVideo(cv, now))
+				add(compactVideo(cv, now), cv)
 				return
 			}
 			if lv, ok := o["lockupViewModel"].(map[string]any); ok {
 				if t, _ := lv["contentType"].(string); t == "" || t == "LOCKUP_CONTENT_TYPE_VIDEO" {
-					add(lockupVideo(lv, now))
+					add(lockupVideo(lv, now), lv["metadata"])
 				}
 				return
 			}
@@ -206,4 +223,23 @@ func lockupVideo(lv map[string]any, now time.Time) ytVideo {
 	}
 	find(lv["contentImage"])
 	return v
+}
+
+// viewsRe finds "1.8b views", "12,345 views" inside a longer text.
+var viewsRe = regexp.MustCompile(`[0-9][0-9.,]*\s*[kmb]?\s+views`)
+
+// eachString calls f with every string in a decoded JSON value, depth first.
+func eachString(o any, f func(string)) {
+	switch o := o.(type) {
+	case string:
+		f(o)
+	case map[string]any:
+		for _, k := range sortedAnyKeys(o) {
+			eachString(o[k], f)
+		}
+	case []any:
+		for _, x := range o {
+			eachString(x, f)
+		}
+	}
 }

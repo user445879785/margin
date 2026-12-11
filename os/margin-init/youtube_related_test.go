@@ -17,11 +17,14 @@ func TestParseRelated(t *testing.T) {
 	     "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"Chan B"}}]},
 	       {"metadataParts":[{"text":{"content":"56K views"}},{"text":{"content":"2 weeks ago"}}]}]}}}}}},
 	 {"lockupViewModel":{"contentId":"PLxyz","contentType":"LOCKUP_CONTENT_TYPE_PLAYLIST","metadata":{"lockupMetadataViewModel":{"title":{"content":"A mix"}}}}},
+	 {"lockupViewModel":{"contentId":"dddddddddd4","metadata":{"lockupMetadataViewModel":{"title":{"content":"Third"},
+	   "metadata":{"contentMetadataViewModel":{"metadataRows":[{"metadataParts":[{"text":{"content":"Chan C"}}]}],
+	   "delimiter":" • "}},"accessibilityText":"Third, 1.8B views • 16 years ago"}}}},
 	 {"compactVideoRenderer":{"videoId":"cccccccccc3","title":{"simpleText":"A short"},"lengthText":{"simpleText":"0:45"}}}
 	]}}}}}`)
 	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	vs := parseRelated(b, now)
-	if len(vs) != 2 {
+	if len(vs) != 3 || vs[2].Views != 1800000000 || vs[2].Uploaded == "" {
 		t.Fatalf("got %d videos: %+v", len(vs), vs)
 	}
 	a, c := vs[0], vs[1]
