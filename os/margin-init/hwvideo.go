@@ -588,6 +588,9 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 		v.pos = 0
 	}
 	start := v.pos
+	if why == "" && v.startAt.IsZero() {
+		v.startAt = time.Now()
+	}
 	if why == "" && c.vid == v {
 		v.msg = "Opening on the video chip…"
 		c.videoRedraw()

@@ -81,6 +81,7 @@ type videoReq struct {
 	ytLikes    int64                  // YouTube: its likes, as yt-dlp read them
 	probe      *videoProbe            // YouTube: what the stream is, from yt-dlp (no ffprobe needed)
 	storyboard *storyboard            // YouTube: the seek bar's little pictures (video_storyboard.go)
+	infoHow    string                 // YouTube: "kept" (asked ahead) or "asked" when tapped
 }
 
 type videoProbe struct {
@@ -101,6 +102,11 @@ type videoPlayer struct {
 	req       videoReq
 	state     string          // "install", "torrent", "probing", "starting", "playing", "paused", "seeking", "ended", "failed"
 	loadAt    time.Time       // when loading began (the loading screen's clock)
+	openAt    time.Time       // the tap that opened it (the open's timeline in init.log)
+	infoAt    time.Time       // its addresses were known (YouTube: yt-dlp's answer, or kept)
+	startAt   time.Time       // the player (ffmpeg or the video chip) was started
+	infoHow   string          // how the addresses came: "kept" (asked ahead) or "asked"
+	openLog   bool            // the timeline was written
 	textAt    time.Time       // the loading screen's text was last redrawn
 	clockAt   image.Rectangle // where the loading screen's running clock goes (videoClockPart)
 	cardKey   string          // what the loading card on screen says (loadCard.key)
@@ -1085,7 +1091,7 @@ func (c *console) openVideo(req videoReq) {
 	ctx, cancel := context.WithCancel(context.Background())
 	// Half size, doubled on the screen, unless Sharp picture is on (2026-12-03: films at full
 	// size played at ~5 frames a second; making and moving 8 MB a frame is too much for the Atom).
-	v := &videoPlayer{req: req, state: "starting", speed: 1, light: !cfg.Sharp, ctx: ctx, cancel: cancel, scrub: -1, pos: req.start, loadAt: time.Now()}
+	v := &videoPlayer{req: req, state: "starting", speed: 1, light: !cfg.Sharp, ctx: ctx, cancel: cancel, scrub: -1, pos: req.start, loadAt: time.Now(), openAt: time.Now()}
 	if req.speed > 0 {
 		v.speed = req.speed
 	}
@@ -1150,6 +1156,7 @@ func (c *console) videoPrepare(v *videoPlayer) {
 			drawMu.Unlock()
 			return
 		}
+		v.infoAt, v.infoHow = time.Now(), r.infoHow
 		v.req.direct, v.req.audioURL, v.req.ua, v.req.lower = r.direct, r.audioURL, r.ua, r.lower
 		v.req.ytHeight, v.req.ytHeights, v.req.probe = r.ytHeight, r.ytHeights, r.probe
 		if r.storyboard != nil {
@@ -1380,6 +1387,9 @@ func (c *console) videoStart(t float64, keepPaused bool) {
 	v := c.vid
 	if v == nil || v.probe == nil {
 		return
+	}
+	if v.startAt.IsZero() {
+		v.startAt = time.Now()
 	}
 	if v.hw != nil {
 		c.hwStart(t, keepPaused)
@@ -1826,6 +1836,10 @@ func (c *console) videoSeek(t float64) {
 // videoSeekDone: the film plays (or holds) at its new place: the controls go away soon, as
 // nobody asked for them since the finger lifted. Caller holds drawMu.
 func (c *console) videoSeekDone(v *videoPlayer) {
+	if !v.openLog && v.state == "playing" || !v.openLog && v.state == "paused" {
+		v.openLog = true
+		c.videoOpenedLog(v)
+	}
 	if v.state == "playing" && v.controls && !v.touch.down {
 		if soon := time.Now().Add(1500 * time.Millisecond); v.ctlUntil.After(soon) {
 			v.ctlUntil = soon
@@ -3275,4 +3289,29 @@ func videoErr(err error) string {
 		s = string(r[:200]) + "…"
 	}
 	return s
+}
+
+// videoOpenedLog writes how long the open took, step by step (2026-12-11, user: "make YouTube
+// open in 2 seconds"): from the tap to the addresses, to the player started, to the first
+// picture. ytOpenDone (margin-init ytopen) gets it too. Caller holds drawMu.
+func (c *console) videoOpenedLog(v *videoPlayer) {
+	sec := func(a, b time.Time) string {
+		if a.IsZero() || b.IsZero() {
+			return "-"
+		}
+		return fmt.Sprintf("%.2f", b.Sub(a).Seconds())
+	}
+	now := time.Now()
+	path := "processor"
+	if v.hw != nil {
+		path = "video chip"
+	}
+	how := v.infoHow
+	if how == "" {
+		how = "none needed"
+	}
+	line := fmt.Sprintf("opened %q in %s s: addresses %s s (%s), player started %s s later, first picture %s s after that (%s, %dp)",
+		v.req.title, sec(v.openAt, now), sec(v.openAt, v.infoAt), how, sec(v.infoAt, v.startAt), sec(v.startAt, now), path, v.req.ytHeight)
+	log.Printf("playbox: %s", line)
+	ytOpenDone(v.req.item.ID, line)
 }
