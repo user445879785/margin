@@ -1,7 +1,6 @@
 package main
 
 import (
-	"math"
 	"bufio"
 	"context"
 	"crypto/sha256"
@@ -12,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -46,9 +46,15 @@ type ytVideo struct {
 	Views     int64   `json:"views,omitempty"`
 	Uploaded  string  `json:"uploaded,omitempty"` // YYYYMMDD
 	Live      bool    `json:"live,omitempty"`
+	Img       string  `json:"img,omitempty"` // a picture other than YouTube's thumbnail (films in More like this)
 }
 
-func (v ytVideo) thumb() string    { return "https://i.ytimg.com/vi/" + v.ID + "/mqdefault.jpg" }
+func (v ytVideo) thumb() string {
+	if v.Img != "" { // a film in the player's More like this sheet
+		return v.Img
+	}
+	return "https://i.ytimg.com/vi/" + v.ID + "/mqdefault.jpg"
+}
 func (v ytVideo) bigThumb() string { return "https://i.ytimg.com/vi/" + v.ID + "/hqdefault.jpg" }
 func (v ytVideo) watchURL() string { return "https://www.youtube.com/watch?v=" + v.ID }
 
@@ -78,6 +84,12 @@ type ytFormat struct {
 	TBR      float64           `json:"tbr"`
 	Protocol string            `json:"protocol"`
 	Headers  map[string]string `json:"http_headers"`
+	// Storyboards (the seek bar's little pictures): format_note "storyboard", one fragment
+	// per sheet of Rows x Columns pictures of Width x Height.
+	Note      string       `json:"format_note"`
+	Rows      int          `json:"rows"`
+	Columns   int          `json:"columns"`
+	Fragments []ytFragment `json:"fragments"`
 }
 
 func (f ytFormat) video() bool { return f.VCodec != "" && f.VCodec != "none" }

@@ -61,25 +61,26 @@ type videoReq struct {
 	src              *addonStream   // a torrent to start (by videoPrepare, off the screen's lock)
 
 	// YouTube and podcasts (youtube.go, podcasts.go):
-	ua        string                 // the User-Agent the web address wants (YouTube's)
-	audioURL  string                 // the sound, when it's a stream of its own
-	lower     *ytPick                // a smaller picture to fall back on if this one can't keep up
-	prepare   func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
-	ytWant    int                    // YouTube: the picture height asked for (0: the best that plays smoothly)
-	noHW      bool                   // the player's settings asked for the processor (not the video chip)
-	ytHeight  int                    // YouTube: the height playing
-	ytHeights []int                  // YouTube: the heights it has, best first
-	upgrade   func() (int, []int)    // YouTube started on the quick 360p: waits for every height, gives the one to change to (0: stay) and the list
-	speed     float64                // the speed to start at (0 = 1x)
-	onSpeed   func(float64)          // keeps a speed chosen (per channel)
-	chapters  []ytChapter            // marks on the timeline
-	segs      []sbSegment            // sponsor segments skipped (SponsorBlock)
-	segsGet   func() []sbSegment     // asks for them, off the screen's lock
-	onEnd     func()                 // after the end: the next in Up Next
-	onPos     func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
-	yt        ytVideo                // YouTube: the video (its channel, for the comments panel and the mini player)
-	ytLikes   int64                  // YouTube: its likes, as yt-dlp read them
-	probe     *videoProbe            // YouTube: what the stream is, from yt-dlp (no ffprobe needed)
+	ua         string                 // the User-Agent the web address wants (YouTube's)
+	audioURL   string                 // the sound, when it's a stream of its own
+	lower      *ytPick                // a smaller picture to fall back on if this one can't keep up
+	prepare    func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
+	ytWant     int                    // YouTube: the picture height asked for (0: the best that plays smoothly)
+	noHW       bool                   // the player's settings asked for the processor (not the video chip)
+	ytHeight   int                    // YouTube: the height playing
+	ytHeights  []int                  // YouTube: the heights it has, best first
+	upgrade    func() (int, []int)    // YouTube started on the quick 360p: waits for every height, gives the one to change to (0: stay) and the list
+	speed      float64                // the speed to start at (0 = 1x)
+	onSpeed    func(float64)          // keeps a speed chosen (per channel)
+	chapters   []ytChapter            // marks on the timeline
+	segs       []sbSegment            // sponsor segments skipped (SponsorBlock)
+	segsGet    func() []sbSegment     // asks for them, off the screen's lock
+	onEnd      func()                 // after the end: the next in Up Next
+	onPos      func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
+	yt         ytVideo                // YouTube: the video (its channel, for the comments panel and the mini player)
+	ytLikes    int64                  // YouTube: its likes, as yt-dlp read them
+	probe      *videoProbe            // YouTube: what the stream is, from yt-dlp (no ffprobe needed)
+	storyboard *storyboard            // YouTube: the seek bar's little pictures (video_storyboard.go)
 }
 
 type videoProbe struct {
@@ -1151,6 +1152,9 @@ func (c *console) videoPrepare(v *videoPlayer) {
 		}
 		v.req.direct, v.req.audioURL, v.req.ua, v.req.lower = r.direct, r.audioURL, r.ua, r.lower
 		v.req.ytHeight, v.req.ytHeights, v.req.probe = r.ytHeight, r.ytHeights, r.probe
+		if r.storyboard != nil {
+			v.req.storyboard = r.storyboard
+		}
 		if r.yt.ID != "" {
 			v.req.yt, v.req.ytLikes = r.yt, r.ytLikes
 		}
@@ -2599,13 +2603,16 @@ func (c *console) videoOverlay() []*ovPart {
 			}
 			tp := capsule(tr.Min.X, now, f.headline)
 			rightEdge := tr.Max.X
-			if v.req.item.Type == "youtube" {
+			if t := v.req.item.Type; t == "youtube" || t == "movie" || t == "series" {
 				label := "More videos"
+				if t != "youtube" {
+					label = "More like this"
+				}
 				w := ui.TextWidth(f.headline, label) + 56
 				mr := capsule(tr.Max.X-w, label, f.headline)
 				add("v:more", mr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
 				rightEdge = mr.Min.X - 20
-				if !v.side.open { // Comments: the panel beside the film
+				if !v.side.open && t == "youtube" { // Comments: the panel beside the film
 					label = "Comments"
 					w = ui.TextWidth(f.headline, label) + 56
 					cr := capsule(rightEdge-w, label, f.headline)

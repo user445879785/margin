@@ -33,6 +33,16 @@ type addonManifest struct {
 	Types       []string        `json:"types,omitempty"`
 	IDPrefixes  []string        `json:"idPrefixes,omitempty"`
 	Catalogs    []addonCatalog  `json:"catalogs,omitempty"`
+	// What the add-on store reads: its picture, how it must be set up, and the add-on lists
+	// it serves (the addon_catalog resource: an add-on that lists other add-ons).
+	Logo          string         `json:"logo,omitempty"`
+	AddonCatalogs []addonCatalog `json:"addonCatalogs,omitempty"`
+	BehaviorHints struct {
+		Adult                 bool `json:"adult,omitempty"`
+		P2P                   bool `json:"p2p,omitempty"`
+		Configurable          bool `json:"configurable,omitempty"`
+		ConfigurationRequired bool `json:"configurationRequired,omitempty"`
+	} `json:"behaviorHints,omitempty"`
 }
 
 // addonResource: the protocol allows a bare name ("stream") or {name, types, idPrefixes}.
@@ -57,8 +67,9 @@ type addonCatalog struct {
 	ID    string `json:"id"`
 	Name  string `json:"name,omitempty"`
 	Extra []struct {
-		Name       string `json:"name"`
-		IsRequired bool   `json:"isRequired,omitempty"`
+		Name       string   `json:"name"`
+		IsRequired bool     `json:"isRequired,omitempty"`
+		Options    []string `json:"options,omitempty"`
 	} `json:"extra,omitempty"`
 	ExtraSupported []string `json:"extraSupported,omitempty"` // legacy manifests
 	ExtraRequired  []string `json:"extraRequired,omitempty"`
@@ -86,6 +97,26 @@ func (c addonCatalog) needsExtra() bool {
 		}
 	}
 	return len(c.ExtraRequired) > 0
+}
+
+// listExtra is what a catalog needs to be listed without a search: "" when nothing, or
+// "genre=Action" (each required extra with a list of choices takes its first). ok is false
+// when it can't be listed at all (a required search, or a required extra with no choices).
+func (c addonCatalog) listExtra() (extra string, ok bool) {
+	var parts []string
+	for _, e := range c.Extra {
+		if !e.IsRequired {
+			continue
+		}
+		if e.Name == "search" || len(e.Options) == 0 {
+			return "", false
+		}
+		parts = append(parts, url.PathEscape(e.Name)+"="+url.PathEscape(e.Options[0]))
+	}
+	if len(c.ExtraRequired) > 0 && len(parts) == 0 {
+		return "", false
+	}
+	return strings.Join(parts, "&"), true
 }
 
 // has: the add-on answers this resource (for this type and id, when it says).
@@ -140,6 +171,12 @@ type metaItem struct {
 	Runtime     string      `json:"runtime,omitempty"`
 	Background  string      `json:"background,omitempty"`
 	Videos      []metaVideo `json:"videos,omitempty"`
+}
+
+// hasEpisodes: the title's page lists episodes (a series, or any other kind an add-on gives
+// with videos: a channel's videos, an anime's episodes); films and the rest list sources.
+func (m metaItem) hasEpisodes() bool {
+	return m.Type == "series" || (m.Type != "movie" && len(m.Videos) > 0)
 }
 
 type metaVideo struct {
@@ -609,10 +646,20 @@ func fetchManifest(ctx context.Context, base string) (addonManifest, error) {
 }
 
 func fetchCatalog(ctx context.Context, base, typ, id string) ([]metaItem, error) {
+	return fetchCatalogExtra(ctx, base, typ, id, "")
+}
+
+// fetchCatalogExtra lists a catalog with its extra ("genre=Action"), as the protocol puts it
+// in the path: catalog/<type>/<id>/<extra>.json.
+func fetchCatalogExtra(ctx context.Context, base, typ, id, extra string) ([]metaItem, error) {
 	var r struct {
 		Metas []metaItem `json:"metas"`
 	}
-	err := addonGet(ctx, base, "catalog/"+url.PathEscape(typ)+"/"+url.PathEscape(id)+".json", &r)
+	path := "catalog/" + url.PathEscape(typ) + "/" + url.PathEscape(id)
+	if extra != "" {
+		path += "/" + extra
+	}
+	err := addonGet(ctx, base, path+".json", &r)
 	return r.Metas, err
 }
 

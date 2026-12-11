@@ -1626,6 +1626,32 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       0003 after install: related 20 in 1.4 s, comments 0.6 s, likes 0.4 s, channel feed 0.2 s, ytinfo
       10.9 s and 5.0 s. Router 192.168.100.1 answers DNS. Related videos had 0 views: lockupViewModel keeps
       them elsewhere (now read from any "N views" text in the item).
+- [x] **Add-on store with every compatible add-on, storyboard previews, More like this (2026-12-11,
+      playbox_store.go, video_storyboard.go, video_more.go, hwvideo.go; user: "an add-ons store with all
+      add-ons compatible with our app, one install button, plugins that change layout and add features;
+      if YouTube's player has better technology, add it"; and "previews only show the first minutes").**
+      Store (Playbox > Add-ons): under Featured, "All Add-ons" from the public lists
+      (api.strem.io/addonscollection.json = array of {transportUrl, manifest}; stremio-addons.net's
+      addon_catalog answer {addons:[...]}; and any installed add-on with the addon_catalog resource),
+      merged by address, adult ones and ones bringing nothing Playbox uses dropped, sources first; chips
+      All/Sources/Catalogs/Subtitles, the search filters it, 30 a page (Show More), logo or letter,
+      one-tap Install; add-ons with behaviorHints.configurationRequired show "Set Up" (a note: open
+      <base>/configure on the phone, send the link via the phone page or Install from URL). Kept in
+      playbox/addon-catalogue.json, asked again after a day. Which list answers on the tablet is NOT
+      checked yet (neither host is reachable from the build session). Add-ons are web services: they add
+      Discover rows, kinds of content, sources and subtitles; none can run code on the tablet, so none
+      can change Margin's own look. Discover now lists catalogs of any type (a required genre takes its
+      first choice: catalog/<type>/<id>/genre=X.json) and shows a chip per type when add-ons bring more
+      than films and series (pb:dtype:); any type whose details have videos (channels, anime) gets an
+      episode list (metaItem.hasEpisodes), others load sources after their details. Previews: YouTube's
+      storyboards (yt-dlp formats with format_note storyboard, rows x columns, one fragment per sheet;
+      the biggest cells <= 320 wide) give every preview of a video from a few JPEGs, fetched 1 s into it;
+      a failed preview is tried again 20 s later (it used to stay missing for good); torrents don't fetch
+      ahead (far pictures would pull pieces away from the film). Video chip path: hwRows blends a word
+      per pixel and clips once per span (byte by byte made the More videos slide stutter). Films get
+      "More like this" in the player: Cinemeta's top titles of the film's first genre in the same sheet
+      as More videos; a tap closes the player and opens that title's page. Tests: playbox_store_test.go,
+      video_storyboard_test.go, video_more_films_test.go. **Not verified on the tablet.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
