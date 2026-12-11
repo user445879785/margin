@@ -7,6 +7,7 @@ import (
 	"image"
 	"image/color"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -28,6 +29,7 @@ import (
 type pbSection struct {
 	id, title string
 	items     []metaItem
+	typ       string // the catalog's content type (Discover's type chips)
 }
 
 type pbUI struct {
@@ -49,6 +51,8 @@ type pbUI struct {
 	editing      string
 	addonURL     string
 	addonFind    string
+	discType     string // Discover's type chip ("" = all)
+	store        pbStoreUI
 	sel          *pbDetail
 	items        []metaItem // the posters on the page, by button number
 	libEdit      bool
@@ -192,31 +196,61 @@ func (c *console) pbRedraw() {
 	}
 }
 
+// discoverSource is one of Discover's rows: a catalog of an add-on.
+type discoverSource struct{ title, base, typ, id, extra string }
+
 // discoverSources are Discover's rows: Cinemeta's four, then every installed add-on's
-// catalogs that list without a search.
-func discoverSources() []struct{ title, base, typ, id string } {
-	srcs := []struct{ title, base, typ, id string }{
-		{"Popular Movies", cinemetaBase, "movie", "top"},
-		{"Popular Series", cinemetaBase, "series", "top"},
-		{"Top Rated Movies", cinemetaBase, "movie", "imdbRating"},
-		{"Top Rated Series", cinemetaBase, "series", "imdbRating"},
+// catalogs that can be listed without a search (a required genre takes its first choice),
+// whatever their type (anime, channels, TV, ... the add-on decides).
+func discoverSources() []discoverSource {
+	srcs := []discoverSource{
+		{"Popular Movies", cinemetaBase, "movie", "top", ""},
+		{"Popular Series", cinemetaBase, "series", "top", ""},
+		{"Top Rated Movies", cinemetaBase, "movie", "imdbRating", ""},
+		{"Top Rated Series", cinemetaBase, "series", "imdbRating", ""},
 	}
 	for _, a := range addons.all() {
 		if a.Manifest.ID == "com.linvo.cinemeta" || a.Base == cinemetaBase {
 			continue
 		}
 		for _, cat := range a.Manifest.Catalogs {
-			if cat.needsExtra() {
+			extra, ok := cat.listExtra()
+			if !ok {
 				continue
 			}
 			name := cat.Name
 			if name == "" {
 				name = a.Manifest.Name
 			}
-			srcs = append(srcs, struct{ title, base, typ, id string }{name + " · " + strings.Title(cat.Type), a.Base, cat.Type, cat.ID})
+			title := name + " · " + typeLabel(cat.Type)
+			if _, v, cut := strings.Cut(extra, "="); cut {
+				if u, err := url.PathUnescape(v); err == nil {
+					title += " · " + u
+				}
+			}
+			srcs = append(srcs, discoverSource{title, a.Base, cat.Type, cat.ID, extra})
 		}
 	}
 	return srcs
+}
+
+// typeLabel names a content type for people: "movie" → "Movies", "tv" → "TV".
+func typeLabel(t string) string {
+	switch strings.ToLower(t) {
+	case "movie":
+		return "Movies"
+	case "series":
+		return "Series"
+	case "tv":
+		return "TV"
+	case "channel":
+		return "Channels"
+	case "anime":
+		return "Anime"
+	case "":
+		return "Other"
+	}
+	return strings.Title(t)
 }
 
 // loadDiscover fetches Discover's rows, all at once. Caller holds drawMu.
@@ -240,7 +274,7 @@ func (c *console) loadDiscover() {
 				defer wg.Done()
 				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 				defer cancel()
-				items, err := fetchCatalog(ctx, s.base, s.typ, s.id)
+				items, err := fetchCatalogExtra(ctx, s.base, s.typ, s.id, s.extra)
 				if err != nil {
 					errMu.Lock()
 					lastErr = err
@@ -256,7 +290,7 @@ func (c *console) loadDiscover() {
 		var secs []pbSection
 		for i, items := range out {
 			if len(items) > 0 {
-				secs = append(secs, pbSection{id: fmt.Sprint(i), title: srcs[i].title, items: items})
+				secs = append(secs, pbSection{id: fmt.Sprint(i), title: srcs[i].title, items: items, typ: srcs[i].typ})
 			}
 		}
 		pb.disc, pb.discAt = secs, time.Now()
@@ -392,7 +426,7 @@ func pbRankSearch(out [][]metaItem, q string) []pbSection {
 		}
 	}
 	var res []pbSection
-	for _, s := range []pbSection{{"search-movie", "Movies", movies}, {"search-series", "Series", series}, {"search-other", "More Results", other}} {
+	for _, s := range []pbSection{{"search-movie", "Movies", movies, "movie"}, {"search-series", "Series", series, "series"}, {"search-other", "More Results", other, ""}} {
 		if len(s.items) > 0 {
 			res = append(res, s)
 		}
@@ -431,7 +465,7 @@ func (c *console) pbOpen(it metaItem) {
 		} else {
 			d.meta = &m
 		}
-		if it.Type == "series" {
+		if it.Type == "series" || d.info().hasEpisodes() {
 			if seasons := seasonsOf(d.info().Videos); len(seasons) > 0 {
 				d.season = seasons[0]
 				for _, s := range seasons {
@@ -452,9 +486,12 @@ func (c *console) pbOpen(it metaItem) {
 			c.pbRedraw()
 			return
 		}
+		if it.Type != "movie" && it.Type != "" && it.Type != "series" { // a channel, TV...: no episodes, so its own sources
+			c.pbLoadSources(d, it.ID)
+		}
 		c.pbRedraw()
 	}()
-	if it.Type != "series" {
+	if it.Type == "movie" || it.Type == "" { // others wait for their details: episodes, or sources
 		c.pbLoadSources(d, it.ID)
 	}
 }
@@ -528,7 +565,7 @@ func (c *console) pbLoadSources(d *pbDetail, id string) {
 			}
 			drawMu.Lock()
 			defer drawMu.Unlock()
-			if pb.sel != d || (d.episode != "" && d.episode != id) || (d.episode == "" && d.item.Type == "series") {
+			if pb.sel != d || (d.episode != "" && d.episode != id) || (d.episode == "" && d.info().hasEpisodes()) {
 				return
 			}
 			for _, s := range streams { // one list from every add-on, the same torrent once
@@ -796,11 +833,24 @@ func (c *console) pbDiscoverPage() *page {
 		}
 	}
 	secs := pb.disc
+	types := discoverTypes(secs)
 	if pb.query != "" {
-		secs = pb.results
+		secs, types = pb.results, nil
+	}
+	if len(types) > 0 && pb.discType != "" {
+		var keep []pbSection
+		for _, s := range secs {
+			if s.typ == pb.discType {
+				keep = append(keep, s)
+			}
+		}
+		secs = keep
 	}
 	h := 420 + len(secs)*c.pbRowH() + 120
-	hero := pb.query == "" && len(secs) > 0 && len(secs[0].items) > 0
+	if len(types) > 0 {
+		h += 110
+	}
+	hero := pb.query == "" && pb.discType == "" && len(secs) > 0 && len(secs[0].items) > 0
 	if hero {
 		h += 640
 	}
@@ -814,6 +864,14 @@ func (c *console) pbDiscoverPage() *page {
 	if pb.query != "" && !(pb.typing && pb.field == "search") {
 		apTextRight(img, f.body, w-mx-30, 330, apBlue, "Clear")
 		p.buttons = append(p.buttons, button{"pb:clear", image.Rect(w-mx-200, 270, w-mx, 360)})
+	}
+	if len(types) > 0 { // add-ons brought more kinds than films and series: a chip each
+		ids, labels := []string{"pb:dtype:"}, []string{"All"}
+		for _, t := range types {
+			ids, labels = append(ids, "pb:dtype:"+t), append(labels, typeLabel(t))
+		}
+		segmented(p, image.Rect(mx, y, w-mx, y+80), ids, labels, "pb:dtype:"+pb.discType, apBG, apLabel)
+		y += 110
 	}
 	switch {
 	case pb.query != "" && pb.searching && len(secs) == 0:
@@ -901,7 +959,7 @@ func (c *console) pbDetailPage() *page {
 	w, mx := c.s.W, pageGutter
 	h := 2400
 	var eps []metaVideo
-	if it.Type == "series" {
+	if it.hasEpisodes() {
 		eps = episodesOf(it.Videos, d.season)
 		h += min(len(eps), d.epLimit)*170 + 400
 	} else {
@@ -913,7 +971,7 @@ func (c *console) pbDetailPage() *page {
 	c.booksTabs(p, "pbt:"+d.from)
 	y := c.pbHeader(p, d, it)
 
-	if it.Type == "series" {
+	if it.hasEpisodes() {
 		y += 20
 		if d.metaErr != "" {
 			drawParagraphs(img, f.callout, d.metaErr, mx, y, w-2*mx, 44, y+200, apRed)
@@ -1627,15 +1685,13 @@ func (c *console) pbAddonsPage() *page {
 	pb := &c.pb
 	w, mx := c.s.W, pageGutter
 	list := addons.all()
-	h := 1900 + len(list)*130
+	h := 1900 + len(list)*130 + c.pbStoreHeight()
 	img := canvas(w, max(h, c.viewH()))
 	ui.Fill(img, img.Rect, apBG)
 	p := &page{img: img}
 	c.booksTabs(p, "pbt:addons")
 	apText(img, f.largeTitle, mx, 238, apLabel, "Add-on Store")
 	y := 290
-	apText(img, f.title, mx, y+50, apLabel, "Featured")
-	y += 80
 	c.pbField(p, "addonfind", "Search add-ons", pb.addonFind, image.Rect(mx, y, w-mx, y+86), true)
 	y += 110
 	addons.mu.Lock()
@@ -1645,7 +1701,14 @@ func (c *console) pbAddonsPage() *page {
 	if pb.typing && pb.field == "addonfind" {
 		q = strings.ToLower(strings.TrimSpace(pb.editing))
 	}
+	if pb.store.cat == "" {
+		apText(img, f.title, mx, y+50, apLabel, "Featured")
+		y += 80
+	}
 	for _, fa := range featuredAddons {
+		if pb.store.cat != "" {
+			break
+		}
 		if q != "" && !strings.Contains(strings.ToLower(fa.name+" "+fa.summary+" "+fa.category), q) {
 			continue
 		}
@@ -1674,6 +1737,8 @@ func (c *console) pbAddonsPage() *page {
 		}
 		y += 166
 	}
+	y += 20
+	y = c.pbStoreSection(p, y, q, busy)
 	y += 20
 	apText(img, f.title, mx, y+50, apLabel, "Install from URL")
 	y += 80
@@ -2069,6 +2134,10 @@ func (c *console) playboxTap(id string) bool {
 			pbLib.removeDownload(dls[i].Path)
 			c.toastMsg("Deleted from the tablet")
 		}
+	case strings.HasPrefix(id, "pb:dtype:"):
+		pb.discType = strings.TrimPrefix(id, "pb:dtype:")
+		c.setScroll(modePlaybox, 0)
+	case c.pbStoreTap(id):
 	case strings.HasPrefix(id, "pb:install:"):
 		for _, fa := range featuredAddons {
 			if fa.id == strings.TrimPrefix(id, "pb:install:") {
@@ -2389,7 +2458,7 @@ func (c *console) pbWatchProgress(key string) {
 // details and first pieces arrive while the page is read, so Play starts at once. Caller
 // holds drawMu.
 func (c *console) pbPrewarm(d *pbDetail) {
-	if d.warm != nil || d.warming || (d.item.Type == "series" && d.episode == "") {
+	if d.warm != nil || d.warming || (d.info().hasEpisodes() && d.episode == "") {
 		return
 	}
 	s := quickPick(d.streams)

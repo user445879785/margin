@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -911,6 +912,15 @@ func (c *console) hwStop(v *videoPlayer) {
 
 // hwRows lays the overlay parts crossing landscape rows y0..y1-1 into the controls layer and
 // sends what changed. Caller holds drawMu.
+// overScale is d*k/255 for each of the 4 bytes of d, two at a time (premultiplied "over").
+func overScale(d, k uint32) uint32 {
+	rb := (d & 0xff00ff) * k
+	rb = (rb + 0x010001 + (rb>>8)&0xff00ff) >> 8 & 0xff00ff
+	ga := (d >> 8 & 0xff00ff) * k
+	ga = (ga + 0x010001 + (ga>>8)&0xff00ff) >> 8 & 0xff00ff
+	return rb | ga<<8
+}
+
 func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 	h := v.hw
 	W, H := c.s.fbW, c.s.fbH
@@ -960,28 +970,33 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 			}
 			row := h.ui[ny*W*4 : (ny+1)*W*4]
 			ink := &h.ink[ny]
+			src := pix[y*p.img.Stride:]
 			for _, sp := range spans {
-				for x := sp.x0; x < sp.x1; x++ {
-					lx := p.x + x
-					if lx < 0 || lx >= W {
+				// Clipped once per span; then one word per pixel (2026-12-11: byte by byte the
+				// More videos sheet cost a frame's time on the Atom, so sliding stuttered).
+				x0, x1 := max(sp.x0, -p.x), min(sp.x1, W-p.x)
+				if x0 >= x1 {
+					continue
+				}
+				nx0, nx1 := p.x+x0, p.x+x1
+				if flip {
+					nx0, nx1 = W-nx1, W-nx0
+				}
+				ink[0], ink[1] = min(ink[0], nx0), max(ink[1], nx1)
+				for x := x0; x < x1; x++ {
+					nx := p.x + x
+					if flip {
+						nx = W - 1 - nx
+					}
+					px := binary.LittleEndian.Uint32(src[4*x:])
+					d := row[nx*4 : nx*4+4]
+					a := px >> 24
+					if a == 255 || d[3] == 0 {
+						binary.LittleEndian.PutUint32(d, px)
 						continue
 					}
-					nx := lx
-					if flip {
-						nx = W - 1 - lx
-					}
-					o := y*p.img.Stride + 4*x
-					a := uint32(pix[o+3])
-					d := row[nx*4 : nx*4+4]
-					if a == 255 || d[3] == 0 {
-						copy(d, pix[o:o+4])
-					} else {
-						k := 255 - a
-						for i := 0; i < 4; i++ {
-							d[i] = byte(uint32(pix[o+i]) + uint32(d[i])*k/255)
-						}
-					}
-					ink[0], ink[1] = min(ink[0], nx), max(ink[1], nx+1)
+					dv := binary.LittleEndian.Uint32(d)
+					binary.LittleEndian.PutUint32(d, px+overScale(dv, 255-a))
 				}
 			}
 		}

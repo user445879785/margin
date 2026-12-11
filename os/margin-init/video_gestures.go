@@ -41,6 +41,7 @@ type videoPreview struct {
 	gen   int                 // counts pictures that arrived (the overlay's key)
 	box   *image.RGBA         // the preview's rounded box, drawn once per size
 	ahead bool                // every picture is being fetched (10 s into the film)
+	fail  map[int]time.Time   // pictures that couldn't be fetched, tried again 20 s later
 }
 
 // previewStep is the length of a stretch: one picture for every ~1% of the film.
@@ -70,7 +71,17 @@ func (c *console) videoWantPreview(v *videoPlayer, t float64) {
 // images should start loading when 10 s in the video so if I move they're ready"). Called by
 // the player's ticker. Caller holds drawMu.
 func (c *console) videoPreviewsAhead(v *videoPlayer) {
-	if v.prev.ahead || v.state != "playing" || time.Since(v.loadAt) < 10*time.Second ||
+	if v.prev.ahead { // the ones that failed are tried again (the worker ends when none is due)
+		c.videoPreviewWorker(v)
+		return
+	}
+	wait := 10 * time.Second
+	if v.req.storyboard != nil { // a few small pictures for the whole video: at once
+		wait = time.Second
+	} else if v.req.src != nil || v.req.job != nil { // a torrent: far pictures would pull pieces from the film
+		return
+	}
+	if v.prev.ahead || v.state != "playing" || time.Since(v.loadAt) < wait ||
 		v.probe == nil || v.probe.duration <= 0 || v.url == "" || previewGrab == nil {
 		return
 	}
@@ -84,10 +95,15 @@ func videoPreviewNext(v *videoPlayer) int {
 	if v.probe == nil || v.probe.duration <= 0 {
 		return -1
 	}
-	if v.scrub >= 0 {
-		if _, have := v.prev.pics[v.prev.want]; !have {
-			return v.prev.want
+	missing := func(k int) bool {
+		if _, have := v.prev.pics[k]; have {
+			return false
 		}
+		at, failed := v.prev.fail[k]
+		return !failed || time.Since(at) > 20*time.Second
+	}
+	if v.scrub >= 0 && missing(v.prev.want) {
+		return v.prev.want
 	}
 	if !v.prev.ahead {
 		return -1
@@ -100,7 +116,7 @@ func videoPreviewNext(v *videoPlayer) int {
 			if k < 0 || k >= n {
 				continue
 			}
-			if _, have := v.prev.pics[k]; !have {
+			if missing(k) {
 				return k
 			}
 		}
@@ -127,14 +143,27 @@ func (c *console) videoPreviewWorker(v *videoPlayer) {
 				drawMu.Unlock()
 				return
 			}
-			url, step := v.url, previewStep(v.probe.duration)
+			url, step, sb, scrubbing := v.url, previewStep(v.probe.duration), v.req.storyboard, v.scrub >= 0
 			w, h := previewSize(v.probe)
 			drawMu.Unlock()
 
-			img := previewGrab(v.ctx, url, (float64(k)+0.5)*step, w, h)
+			t := (float64(k) + 0.5) * step
+			var img *image.RGBA
+			if sb != nil {
+				img = sb.grab(v.ctx, t, w, h)
+			}
+			if img == nil && (sb == nil || scrubbing) {
+				img = previewGrab(v.ctx, url, t, w, h)
+			}
 
 			drawMu.Lock()
-			if c.vid == v {
+			if c.vid == v && img == nil {
+				if v.prev.fail == nil {
+					v.prev.fail = map[int]time.Time{}
+				}
+				v.prev.fail[k] = time.Now()
+			} else if c.vid == v {
+				delete(v.prev.fail, k)
 				v.prev.pics[k] = img
 				v.prev.gen++
 				if v.scrub >= 0 && img != nil && k == v.prev.want {

@@ -848,6 +848,7 @@ func ytPrepare(id string) func(*videoReq) error {
 		r.direct, r.audioURL, r.ua = pick.video.URL, pick.audio.URL, pick.video.Headers["User-Agent"]
 		r.ytHeight, r.ytHeights = pick.height, ytHeights(in.Formats)
 		r.probe = ytProbe(pick, in.Duration)
+		r.storyboard = ytStoryboard(in.Formats)
 		r.lower = nil
 		if low, ok := pickFormats(in.Formats, lowH, false); lowH > 0 && ok && low.height < pick.height {
 			r.lower = &low

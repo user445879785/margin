@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/color"
 	"log"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -31,6 +32,7 @@ type videoMore struct {
 	loading bool
 	err     string
 	list    []ytVideo
+	films   []metaItem  // a film's sheet ("More like this"): the titles, by card
 	off     int         // how far the row is slid
 	glide   frameJob    // a fling after the finger lifts
 	strip   *image.RGBA // every card, drawn once (the slide copies from it)
@@ -75,7 +77,14 @@ func (c *console) videoMoreToggle() {
 // sheet opens full. Caller holds drawMu.
 func (c *console) videoMoreLoad(v *videoPlayer) {
 	m := &v.more
-	if m.list != nil || m.loading || v.req.item.Type != "youtube" {
+	if m.list != nil || m.loading {
+		return
+	}
+	if t := v.req.item.Type; t == "movie" || t == "series" {
+		c.videoMoreFilms(v)
+		return
+	}
+	if v.req.item.Type != "youtube" {
 		return
 	}
 	m.loading, m.err = true, ""
@@ -135,6 +144,13 @@ func (c *console) videoMoreTap(id string) bool {
 	v := c.vid
 	i, err := strconv.Atoi(k)
 	if v == nil || err != nil || i < 0 || i >= len(v.more.list) {
+		return true
+	}
+	if i < len(v.more.films) { // a film: its page, where its sources are
+		it := v.more.films[i]
+		c.closeVideo()
+		c.pbOpen(it)
+		c.showPage()
 		return true
 	}
 	next := v.more.list[i]
@@ -284,7 +300,7 @@ func (c *console) videoMoreParts() []*ovPart {
 	if m.bg == nil || m.bg.Rect.Dx() != W {
 		m.bg = image.NewRGBA(image.Rect(0, 0, W, moreSheetH))
 		ovRound(m.bg, image.Rect(40, 0, W-40, moreSheetH+60), 40, moreBG)
-		ovText(m.bg, f.title, 90, 70, "More videos", false)
+		ovText(m.bg, f.title, 90, 70, map[bool]string{true: "More like this", false: "More videos"}[len(m.films) > 0 || v.req.item.Type == "movie" || v.req.item.Type == "series"], false)
 		line(m.bg, W-130, 30, W-100, 60, 5, ovWhite) // a chevron down: close
 		line(m.bg, W-100, 60, W-70, 30, 5, ovWhite)
 		m.part, m.spans = nil, nil
@@ -336,3 +352,58 @@ func (c *console) videoMoreParts() []*ovPart {
 	p.spans = m.spans
 	return []*ovPart{p}
 }
+
+// videoMoreFilms fills a film's sheet: the best titles of its first genre (Cinemeta's top list
+// for that genre), as YouTube's player offers more videos (2026-12-11, user: "if YouTube has
+// better technology than the Playbox player, add it"). Caller holds drawMu.
+func (c *console) videoMoreFilms(v *videoPlayer) {
+	m := &v.more
+	it := v.req.item
+	m.loading, m.err = true, ""
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		genres := it.Genres
+		if len(genres) == 0 {
+			if full, err := fetchMeta(ctx, metaBase(it.Type, it.ID), it.Type, it.ID); err == nil {
+				genres = full.Genres
+			}
+		}
+		var items []metaItem
+		var err error
+		if len(genres) > 0 {
+			items, err = fetchCatalogExtra(ctx, filmsMoreBase, it.Type, "top", "genre="+url.PathEscape(genres[0]))
+		} else {
+			items, err = fetchCatalog(ctx, filmsMoreBase, it.Type, "top")
+		}
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		m.loading = false
+		if err != nil && len(items) == 0 {
+			m.err = shortErr(err)
+		} else {
+			m.list, m.films = []ytVideo{}, nil
+			for _, x := range items {
+				if x.ID == it.ID || len(m.films) >= 20 {
+					continue
+				}
+				sub := x.ReleaseInfo
+				if x.IMDbRating != "" {
+					sub = strings.TrimPrefix(sub+" · ★ "+x.IMDbRating, " · ")
+				}
+				pic := x.Background
+				if pic == "" {
+					pic = x.Poster
+				}
+				m.films = append(m.films, x)
+				m.list = append(m.list, ytVideo{ID: x.ID, Title: x.Name, Img: pic, Channel: sub})
+			}
+		}
+		if c.vid == v && m.open {
+			c.videoRedraw()
+		}
+	}()
+}
+
+// filmsMoreBase is where More like this asks (Cinemeta; tests replace it).
+var filmsMoreBase = cinemetaBase
