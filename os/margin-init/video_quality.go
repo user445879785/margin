@@ -83,7 +83,7 @@ func (c *console) videoQualityParts() []*ovPart {
 	list := c.videoQualityChoices()
 	v.qualityList, v.ytQualities = list, nil
 	f := apple()
-	W, H := c.s.fbW, c.s.fbH
+	W, H := c.videoAreaW(), c.s.fbH
 	const rowH, pad, pw = 110, 30, 1100
 	ph := pad*2 + 80 + rowH*len(list)
 	x0, y0 := (W-pw)/2, (H-ph)/2
@@ -195,7 +195,7 @@ func (c *console) ytQualityParts() []*ovPart {
 	hs := v.req.ytHeights
 	v.qualityList, v.ytQualities = nil, hs
 	f := apple()
-	W, H := c.s.fbW, c.s.fbH
+	W, H := c.videoAreaW(), c.s.fbH
 	const rowH, pad, pw = 110, 30, 900
 	ph := pad*2 + 80 + rowH*len(hs)
 	x0, y0 := (W-pw)/2, (H-ph)/2

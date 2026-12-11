@@ -284,6 +284,9 @@ func (c *console) touchLoop() {
 					c.videoTouch(p) // a film: the whole screen is the player's
 					continue
 				}
+				if c.alarm == "" && c.pinMode == "" && !c.locked && c.mode == modePlaybox && c.vid != nil && c.vid.mini && c.videoMiniTouch(p) {
+					continue // the mini player's card (video_mini.go)
+				}
 				if c.alarm != "" {
 					c.alarmTouch(p)
 					continue

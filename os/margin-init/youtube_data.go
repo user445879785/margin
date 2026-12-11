@@ -6,10 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -88,6 +90,7 @@ type ytInfo struct {
 	Formats     []ytFormat
 	At          time.Time
 	Full        bool // asked YouTube's web way (every height), not only the quick VR app's (360p)
+	Likes       int64
 }
 
 // ytPick is what plays: a picture (with its sound, or a separate sound) at most maxH high.
@@ -508,7 +511,86 @@ func ytChannelVideos(ctx context.Context, channelID string, n int) ([]ytVideo, e
 			vs[i].ChannelID = channelID
 		}
 	}
+	if err == nil && runYtdlpHook == nil {
+		ytChannelDates(ctx, channelID, vs)
+	}
 	return vs, err
+}
+
+// ytChannelDates fills in when each video came out (yt-dlp's flat channel list has no dates;
+// 2026-12-11, the user: "see how recent the video is") from the channel's own feed, which has
+// its 15 newest with their dates and views. Older videos stay without.
+func ytChannelDates(ctx context.Context, channelID string, vs []ytVideo) {
+	need := false
+	for _, v := range vs {
+		need = need || v.Uploaded == ""
+	}
+	if !need {
+		return
+	}
+	dates, views := map[string]string{}, map[string]int64{}
+	ytChannelDatesInto(ctx, channelID, dates, views)
+	for i := range vs {
+		if d := dates[vs[i].ID]; d != "" && vs[i].Uploaded == "" {
+			vs[i].Uploaded = d
+		}
+		if n := views[vs[i].ID]; n > 0 && vs[i].Views == 0 {
+			vs[i].Views = n
+		}
+	}
+}
+
+// ytChannelDatesInto reads the channel's feed into dates and views, by video id.
+func ytChannelDatesInto(ctx context.Context, channelID string, dates map[string]string, views map[string]int64) {
+	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(cctx, "GET", ytInnerBase+"/feeds/videos.xml?channel_id="+url.QueryEscape(channelID), nil)
+	if err != nil {
+		return
+	}
+	req.Header.Set("User-Agent", ytInnerUA)
+	resp, err := relayClient().Do(req)
+	if err != nil {
+		log.Printf("youtube: channel feed: %v", err)
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		log.Printf("youtube: channel feed answered %s", resp.Status)
+		return
+	}
+	d, v := parseChannelFeed(io.LimitReader(resp.Body, 2<<20))
+	for k := range d {
+		dates[k], views[k] = d[k], v[k]
+	}
+}
+
+// parseChannelFeed reads a channel's Atom feed: each video's date (YYYYMMDD) and views.
+func parseChannelFeed(r io.Reader) (map[string]string, map[string]int64) {
+	var feed struct {
+		Entries []struct {
+			ID        string `xml:"videoId"`
+			Published string `xml:"published"`
+			Group     struct {
+				Community struct {
+					Stats struct {
+						Views int64 `xml:"views,attr"`
+					} `xml:"statistics"`
+				} `xml:"community"`
+			} `xml:"group"`
+		} `xml:"entry"`
+	}
+	dates, views := map[string]string{}, map[string]int64{}
+	if err := xml.NewDecoder(r).Decode(&feed); err != nil {
+		return dates, views
+	}
+	for _, e := range feed.Entries {
+		if t, err := time.Parse(time.RFC3339, e.Published); err == nil {
+			dates[e.ID] = t.Format("20060102")
+		}
+		views[e.ID] = e.Group.Community.Stats.Views
+	}
+	return dates, views
 }
 
 // --- a video's page ----------------------------------------------------------------------------
@@ -529,6 +611,7 @@ type ytFull struct {
 	Subtitles   map[string][]ytSubtitleRef `json:"subtitles"`
 	Automatic   map[string][]ytSubtitleRef `json:"automatic_captions"`
 	Language    string                     `json:"language"`
+	LikeCount   int64                      `json:"like_count"`
 }
 
 type ytChapterJSON struct {
@@ -558,7 +641,7 @@ func parseInfo(b []byte) (*ytInfo, error) {
 	}
 	in := &ytInfo{ytVideo: ytVideo{ID: f.ID, Title: f.Title, Channel: ch, ChannelID: f.ChannelID, Duration: f.Duration,
 		Views: f.ViewCount, Uploaded: f.UploadDate, Live: f.LiveStatus == "is_live"},
-		Description: f.Description, Formats: f.Formats, At: time.Now()}
+		Description: f.Description, Formats: f.Formats, At: time.Now(), Likes: f.LikeCount}
 	for _, c := range f.Chapters {
 		in.Chapters = append(in.Chapters, ytChapter{Start: c.StartTime, End: c.EndTime, Title: c.Title})
 	}

@@ -1563,6 +1563,38 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       **Verified 2026-12-06 (bridge 0031, `margin-init ytinfo`, Margin's own path):** warm yt-dlp
       ready in 8.2 s; 5 videos opened in 8.6, 8.1, 6.6, 7.9, 6.8 s (avg 7.6 s, all 1080p offered),
       down from 18-23 s idle / 40-60 s in use. Videos on screen are still fetched ahead (instant).
+- [x] **YouTube: comments beside the film, likes/dislikes, auto captions, mini player (2026-12-11,
+      youtube_comments.go, youtube_votes.go, video_side.go, video_mini.go, video_more.go, youtube.go;
+      user: smoother search scrolling, a refresh button that doesn't look weird, automatic CC, a
+      seamless More videos sheet, a comments tab from the side that shrinks the player, like and
+      dislike counts on the player/search/Home, how recent each video is, tap a channel to go to it
+      with the video in a small pop-up).** Comments: YouTube's own /youtubei/v1/next (watch page →
+      the comments section's continuation → pages of ~20; both the commentViewModel + mutations form
+      and the old commentRenderer are read), straight over Wi-Fi like the search; more pages load as
+      the list nears its end. Player: "Comments" capsule beside More videos opens a 760 px panel on
+      the right (header: count, likes · dislikes; the list drawn once into a tall picture, a scroll
+      frame copies rows, follows the finger once a frame, flings); the film moves to the left part's
+      top (processor: shown at half size, a doubled picture undoubled or every other pixel; chip:
+      hwPlace fits the layer there) with title, channel ›, views · when under it. videoAreaW() is
+      the width every control uses. Likes/dislikes: Return YouTube Dislike's public API
+      (returnyoutubedislikeapi.com/votes?videoId=), asked only for videos drawn, 3 at a time, kept
+      6 h; a card drawn before its counts is repainted in place ("votes:<id>" like a cover arrival).
+      Search/channel rows: thumbnails and likes are page.slots with a draw func (coverSlot.draw), so
+      a thumbnail arriving no longer redraws the whole page (that made scrolling results jump); the
+      results page is only as tall as its results. Channel lists get dates and views from the
+      channel's feed (/feeds/videos.xml, 15 newest). Auto CC: ytAutoSub = own captions, else the
+      automatic ones in the spoken language; CC > Off is kept (pbSettings.NoAutoCC). Refresh: a
+      capsule with lucide rotate-ccw mirrored + "Refresh"/"Refreshing…". More videos: cards drawn
+      once into a strip (a slide is a copy), fling, the sheet rises in 220 ms, a tap plays the next
+      video without flashing Playbox's page in between. Mini player (chip only): tapping the channel
+      (top bar or under the film) opens its page and v.mini puts the film's layer in a 560x315 card
+      at the bottom right, turned upright for portrait with marginplay's new `mat <w> <h> <dsdx>
+      <dtdx> <dsdy> <dtdy> <x> <y>` (miniMat from the screen's rotation); the card's title, ❚❚/▶,
+      ✕ go to the controls layer; tap the picture = full screen again; setMode keeps a mini film
+      while in Playbox. On the processor the film can't float: it plays on as sound (Listen, the
+      island). `margin-init ytsocial <id> [channel]` and `margin-init hwplay <file> 10 mini`
+      (screencaps /data/condor/mini-{a,b,c}.png) test these from the bridge. **Not verified on the
+      tablet yet; the mini layer's turn (SurfaceFlinger's matrix order) is the main unknown.**
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,

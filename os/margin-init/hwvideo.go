@@ -699,16 +699,24 @@ func (c *console) hwPlace(v *videoPlayer) {
 	if vw <= 0 || vh <= 0 {
 		vw, vh = 16, 9
 	}
-	lw, lh := W, int(float64(W)*vh/vw)
-	if lh > H {
-		lw, lh = int(float64(H)*vw/vh), H
+	if v.mini {
+		c.hwPlaceMini(v, vw, vh)
+		return
+	}
+	bw, bh := c.videoFilmBox()
+	lw, lh := bw, int(float64(bw)*vh/vw)
+	if lh > bh {
+		lw, lh = int(float64(bh)*vw/vh), bh
 	}
 	lw, lh = lw&^1, lh&^1
+	at := c.videoFilmAt(lw, lh)
 	flip := 0
+	x, y := at.X, at.Y
 	if pbSettingsNow().Flip {
 		flip = 1
+		x, y = W-at.X-lw, H-at.Y-lh // turned half a turn: the place turns too
 	}
-	h.send("rect %d %d %d %d %d", (W-lw)/2, (H-lh)/2, lw, lh, flip)
+	h.send("rect %d %d %d %d %d", x, y, lw, lh, flip)
 }
 
 // hwStart goes to t seconds and plays (or stays paused there). Caller holds drawMu.
@@ -825,7 +833,11 @@ func (c *console) hwTick(v *videoPlayer) {
 	if v.state == "playing" && h.playing && !h.posAt.IsZero() {
 		v.pos = h.pos + min(time.Since(h.posAt).Seconds(), 0.5)
 	}
-	if v.state != "seeking" && v.state != "starting" && c.videoOverlayKey() != v.ovKey {
+	if v.mini {
+		if v.ovKey != "mini|"+c.miniKey() {
+			c.videoMiniDraw()
+		}
+	} else if v.state != "seeking" && v.state != "starting" && c.videoOverlayKey() != v.ovKey {
 		c.videoRedraw()
 	}
 }
@@ -833,7 +845,7 @@ func (c *console) hwTick(v *videoPlayer) {
 // hwSync shows or hides the layers. Caller holds drawMu.
 func (c *console) hwSync(v *videoPlayer) {
 	h := v.hw
-	vis := c.mode == modeVideo && c.screenOn && !c.locked && c.pinMode == "" && c.alarm == ""
+	vis := (c.mode == modeVideo || v.mini && c.mode == modePlaybox) && c.screenOn && !c.locked && c.pinMode == "" && c.alarm == ""
 	if vis == h.shown {
 		return
 	}

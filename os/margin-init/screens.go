@@ -143,7 +143,7 @@ func (c *console) showPage() {
 
 // setMode switches screens. Caller holds drawMu.
 func (c *console) setMode(m mode) {
-	if m != modeVideo && c.vid != nil {
+	if m != modeVideo && c.vid != nil && !(c.vid.mini && m == modePlaybox) {
 		c.stopVideo() // the film stops when something else takes the screen (the alarm)
 	}
 	c.mode, c.confirm, c.viewOn = m, "", ""

@@ -99,6 +99,9 @@ func runHWPlay(args []string) int {
 		android("/system/bin/setprop", "ctl.stop", "media").Run()
 		fmt.Println("hwplay: media server stopped again (Margin's own sound needs the chip)")
 	}()
+	if len(args) > 2 && args[2] == "mini" { // the mini player's turned layer, with screenshots
+		return hwplayMini(file, android)
+	}
 	ok := hwplayScript("A (file)", file, secs, true)
 	// B: the same film over http, the way Playbox gives it torrents (Margin's media server).
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -330,4 +333,57 @@ func androidEnv() []string {
 		return env
 	}
 	return nil
+}
+
+// hwplayMini places the film's layer as the mini player does (portrait, bottom right, turned
+// upright with "mat") and takes screenshots with Android's screencap: /data/condor/mini-a.png
+// with Margin's transform, mini-b.png with the other diagonal (in case SurfaceFlinger reads the
+// matrix the other way), mini-c.png back in landscape. `margin-init hwplay <file> 10 mini`.
+func hwplayMini(file string, android func(string, ...string) *exec.Cmd) int {
+	h, err := startHW(file)
+	if err != nil {
+		fmt.Println("hwplay: start:", err)
+		return 1
+	}
+	defer h.close()
+	if err := h.waitPrepared(context.Background(), 30*time.Second); err != nil {
+		fmt.Println("hwplay: not prepared:", err)
+		return 1
+	}
+	go func() {
+		for line := range h.lines {
+			if !strings.HasPrefix(line, "pos ") {
+				fmt.Println("  helper:", line)
+			}
+		}
+	}()
+	const W, H, lw, lh = 1920, 1200, 1200, 1920 // native landscape; logical portrait
+	fw, fh := miniW, miniW*max(h.vh, 1)/max(h.vw, 1)
+	if fh > miniFilmH {
+		fw, fh = miniFilmH*h.vw/h.vh, miniFilmH
+	}
+	fw, fh = fw&^1, fh&^1
+	lx, ly := lw-miniPad-miniW+(miniW-fw)/2, lh-miniPad-miniFilmH-miniBarH+(miniFilmH-fh)/2
+	a, b, cc, d, x, y := miniMat(Rot90, W, H, lx, ly)
+	fmt.Printf("hwplay: film %dx%d, logical top left %d,%d\n", fw, fh, lx, ly)
+	shot := func(name string) {
+		time.Sleep(2500 * time.Millisecond)
+		out, err := android("/system/bin/screencap", "-p", "/data/condor/"+name).CombinedOutput()
+		fmt.Printf("hwplay: screencap %s: %v %s\n", name, err, out)
+	}
+	h.send("show")
+	h.send("start")
+	cmd := fmt.Sprintf("mat %d %d %d %d %d %d %d %d", fw, fh, a, cc, d, b, x, y)
+	fmt.Println("hwplay: A:", cmd)
+	h.send("%s", cmd)
+	shot("mini-a.png")
+	cmd = fmt.Sprintf("mat %d %d %d %d %d %d %d %d", fw, fh, a, b, d, cc, x, y)
+	fmt.Println("hwplay: B (other diagonal):", cmd)
+	h.send("%s", cmd)
+	shot("mini-b.png")
+	h.send("rect 0 60 1920 1080 0")
+	fmt.Println("hwplay: C: rect 0 60 1920 1080 0")
+	shot("mini-c.png")
+	h.send("quit")
+	return 0
 }

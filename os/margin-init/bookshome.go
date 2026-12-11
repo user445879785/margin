@@ -508,6 +508,14 @@ func (c *console) paintArrived() {
 		if !arrived[sl.url] {
 			continue
 		}
+		if sl.draw != nil {
+			r := sl.r.Intersect(c.page.img.Rect)
+			sl.draw(c.page.img.SubImage(r).(*image.RGBA))
+			shown[sl.url] = true
+			c.pagePainted(r.Min.Y, r.Max.Y)
+			painted = append(painted, r)
+			continue
+		}
 		cv := covers.get(sl.url, sl.r.Dx(), sl.r.Dy())
 		if cv == nil {
 			continue

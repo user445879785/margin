@@ -207,7 +207,7 @@ func (c *console) videoGestureKey() string {
 // videoGestureParts: the vertical bar, the timeline's preview, the settings panel.
 func (c *console) videoGestureParts() []*ovPart {
 	v := c.vid
-	W, H := c.s.fbW, c.s.fbH
+	W, H := c.videoAreaW(), c.s.fbH
 	f := apple()
 	var parts []*ovPart
 	if v.bar != "" && (time.Now().Before(v.barUntil) || v.touch.down) {
@@ -455,7 +455,7 @@ func (c *console) videoCCParts() []*ovPart {
 		return nil
 	}
 	f := apple()
-	W := c.s.fbW
+	W := c.videoAreaW()
 	langs := append([]string{""}, v.subLangs...)
 	if len(langs) > 8 {
 		langs = langs[:8]

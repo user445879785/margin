@@ -21,6 +21,7 @@
  * stdin, one command a line:
  *   start | pause | seek <ms> | vol <0-1000> | show | hide | quit
  *   rect <x> <y> <w> <h> <flip>   the film's layer, in the panel's landscape pixels
+ *   mat <w> <h> <dsdx> <dtdx> <dsdy> <dtdy> <x> <y>   the film's layer turned (mini player)
  *   ui <x> <y> <w> <h>            then w*h*4 bytes, RGBA premultiplied: part of the controls layer
  *   uicrop <x> <y> <w> <h>        the part of the controls layer that shows (w 0: none)
  * stdout, one event a line:
@@ -530,8 +531,8 @@ int main(int argc, char **argv) {
 		struct pollfd pf = {0, 1 /* POLLIN */, 0};
 		if (poll(&pf, 1, 1000) <= 0) continue;
 		if (!readLine(line, sizeof line)) break; /* Margin is gone */
-		int a[5] = {0, 0, 0, 0, 0};
-		int n = args(line, a, 5);
+		int a[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+		int n = args(line, a, 8);
 		if (is(line, "quit")) {
 			break;
 		} else if (is(line, "start")) {
@@ -547,6 +548,15 @@ int main(int argc, char **argv) {
 			openTx();
 			(on ? show : hide)(video.p);
 			if (!on) hide(ui.p);
+			closeTx(false);
+		} else if (is(line, "mat") && n >= 8 && a[0] > 0 && a[1] > 0) {
+			/* mat <w> <h> <dsdx> <dtdx> <dsdy> <dtdy> <x> <y>: the film's layer at any quarter
+			 * turn (Margin's portrait mini player); Margin works out the position. */
+			openTx();
+			setSize(video.p, a[0], a[1]);
+			if (setMatrix) setMatrix(video.p, (float)a[2], (float)a[3], (float)a[4], (float)a[5]);
+			if (setPosI) setPosI(video.p, a[6], a[7]);
+			else setPosF(video.p, a[6], a[7]);
 			closeTx(false);
 		} else if (is(line, "rect") && n >= 4 && a[2] > 0 && a[3] > 0) {
 			/* Turned half a turn (Playbox's Flip): the matrix turns about the layer's position,
