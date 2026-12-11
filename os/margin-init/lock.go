@@ -178,9 +178,19 @@ func powerSave(on bool) {
 				if cur, err := os.ReadFile(g); err == nil {
 					savedGovernors[g] = strings.TrimSpace(string(cur))
 				}
+				os.WriteFile(filepath.Join(filepath.Dir(g), "scaling_min_freq"), []byte("0"), 0o644)
 				os.WriteFile(g, []byte("powersave"), 0o644)
-			} else if old := savedGovernors[g]; old != "" {
-				os.WriteFile(g, []byte(old), 0o644)
+			} else {
+				// screen on: full speed (2026-12-11, the user: "make the CPU and Wi-Fi
+				// faster"): every core on, governor performance, lowest speed = highest.
+				// The chip's top speed can't be raised: the kernel caps it.
+				d := filepath.Dir(g)
+				os.WriteFile(filepath.Join(filepath.Dir(d), "online"), []byte("1"), 0o644)
+				os.WriteFile(g, []byte("performance"), 0o644)
+				if max, err := os.ReadFile(filepath.Join(d, "cpuinfo_max_freq")); err == nil {
+					os.WriteFile(filepath.Join(d, "scaling_max_freq"), max, 0o644)
+					os.WriteFile(filepath.Join(d, "scaling_min_freq"), max, 0o644)
+				}
 			}
 		}
 		state := "off"
