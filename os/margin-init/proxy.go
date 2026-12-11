@@ -58,12 +58,22 @@ func defaultGateway() string {
 // stopped after a few minutes on "lookup ...googlevideo.com: i/o timeout").
 var nsTurn atomic.Uint32
 
+// nsGood is the name server that answered last (lookupAll), tried first by resolver.
+var nsGood atomic.Value
+
 var resolver = &net.Resolver{
 	PreferGo: true,
 	Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 		var d net.Dialer
 		var last error
 		ns := nameservers()
+		if g, _ := nsGood.Load().(string); g != "" && nsTurn.Add(1)%4 != 0 {
+			// the server that answered last, three times in four (the others still get a
+			// turn, in case it stops answering)
+			if c, err := d.DialContext(ctx, network, g); err == nil {
+				return c, nil
+			}
+		}
 		first := int(nsTurn.Add(1))
 		for i := range ns {
 			c, err := d.DialContext(ctx, network, ns[(first+i)%len(ns)])
@@ -74,6 +84,55 @@ var resolver = &net.Resolver{
 		}
 		return nil, last
 	},
+}
+
+// lookupAll asks every name server at once and takes the first answer, as Alpine's own
+// resolver (musl) does. Taking turns cost ~5 s on every lookup that landed on a server the
+// network doesn't answer (2026-12-11: this Wi-Fi stopped answering 1.1.1.1 and 8.8.8.8, and
+// YouTube took minutes to open: its relay looks a name up for every piece it fetches).
+func lookupAll(ctx context.Context, host string) ([]string, error) {
+	ns := nameservers()
+	seen := map[string]bool{}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	type answer struct {
+		ips []string
+		err error
+	}
+	ch := make(chan answer, len(ns))
+	n := 0
+	for _, server := range ns {
+		if seen[server] {
+			continue
+		}
+		seen[server] = true
+		n++
+		r := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, network, server)
+		}}
+		go func() {
+			ips, err := r.LookupHost(ctx, host)
+			if err == nil && len(ips) > 0 {
+				nsGood.Store(server)
+			}
+			ch <- answer{ips, err}
+		}()
+	}
+	var last error
+	for i := 0; i < n; i++ {
+		a := <-ch
+		if a.err == nil && len(a.ips) > 0 {
+			return a.ips, nil
+		}
+		if a.err != nil {
+			last = a.err
+		}
+	}
+	if last == nil {
+		last = fmt.Errorf("no address for %s", host)
+	}
+	return nil, last
 }
 
 // dnsCache keeps each name's addresses: a long film asks googlevideo for a new piece every
@@ -104,7 +163,7 @@ func lookupHost(ctx context.Context, host string) ([]string, error) {
 	var err error
 	for try := 0; try < 3; try++ {
 		lctx, cancel := context.WithTimeout(ctx, 6*time.Second)
-		ips, err = resolver.LookupHost(lctx, host)
+		ips, err = lookupAll(lctx, host)
 		cancel()
 		if err == nil && len(ips) > 0 || ctx.Err() != nil {
 			break
@@ -140,8 +199,19 @@ func dialContext(ctx context.Context, network, addr string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	var last error
+	// IPv4 first: this Wi-Fi gives the tablet no IPv6 route, and an IPv6 address tried first
+	// only answers "network is unreachable" (bridge 0002, 2026-12-11).
+	v4 := make([]string, 0, len(ips))
+	var v6 []string
 	for _, ip := range ips {
+		if strings.Contains(ip, ":") {
+			v6 = append(v6, ip)
+		} else {
+			v4 = append(v4, ip)
+		}
+	}
+	var last error
+	for _, ip := range append(v4, v6...) {
 		if network == "tcp4" && strings.Contains(ip, ":") {
 			continue
 		}
