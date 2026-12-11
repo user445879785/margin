@@ -40,8 +40,8 @@ func TestVideoMoreSheet(t *testing.T) {
 	v.req.title = "1 Millionaire Boss vs 20 Gen Z Workers | Surrounded"
 	v.req.item.ID, v.req.item.Type, v.req.item.ReleaseInfo = "yt:abc", "youtube", "Jubilee"
 	v.probe.duration = 5903
-	v.more.list = []ytVideo{{ID: "a1", Title: "Millionaire vs Students: who pays the rent?", Channel: "Jubilee", Duration: 3720},
-		{ID: "a2", Title: "20 Gen Z vs 1 Boomer", Channel: "Jubilee", Duration: 2950}, {ID: "a3", Title: "Kevin O'Leary answers", Channel: "Shark Talk", Duration: 640},
+	v.more.list = []ytVideo{{ID: "a1", Title: "Millionaire vs Students: who pays the rent?", Channel: "Jubilee", Duration: 3720, Views: 1800000, Uploaded: "20261201"},
+		{ID: "a2", Title: "20 Gen Z vs 1 Boomer", Channel: "Jubilee", Duration: 2950, Views: 56000, Uploaded: "20261110"}, {ID: "a3", Title: "Kevin O'Leary answers", Channel: "Shark Talk", Duration: 640},
 		{ID: "a4", Title: "Five", Channel: "X"}, {ID: "a5", Title: "Six", Channel: "Y"}, {ID: "a6", Title: "Seven", Channel: "Z"}}
 	v.more.open = true
 	c.videoCompose()

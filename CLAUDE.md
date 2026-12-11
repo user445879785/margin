@@ -1616,6 +1616,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       colour, background (shadow, dark box, black box, outline), font (Inter, Inter Bold, Serif,
       Sans, Mono), timing ±0.25 s (pbSettings SubSize/SubColour/SubBG/SubFont/SubDelay).
       `margin-init ytsocial` also lists the related videos. **Not verified on the tablet.**
+- [x] **YouTube slow after the DNS change: fixed (2026-12-11, proxy.go, bridge 0002-0003 on margin-results
+      claude/kind-ptolemy-ln91nw).** Bridge 0002: related/comments failed (EOF, timeout), likes "dial tcp
+      [IPv6]:443: network is unreachable", videos took minutes ("Reading the film's details" 2+ min).
+      Cause: Margin's resolver took turns between servers, a lookup on a slow/silent one cost ~5 s, and
+      the relay looks a name up per piece; addresses came back with IPv6 first (no IPv6 route on this
+      Wi-Fi: only fe80::). Now lookupAll asks every server at once (first answer wins, as musl does),
+      the winner is tried first by the shared resolver, and dialContext tries IPv4 before IPv6. Bridge
+      0003 after install: related 20 in 1.4 s, comments 0.6 s, likes 0.4 s, channel feed 0.2 s, ytinfo
+      10.9 s and 5.0 s. Router 192.168.100.1 answers DNS. Related videos had 0 views: lockupViewModel keeps
+      them elsewhere (now read from any "N views" text in the item).
 - [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
