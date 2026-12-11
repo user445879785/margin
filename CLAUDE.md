@@ -1637,8 +1637,8 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       All/Sources/Catalogs/Subtitles, the search filters it, 30 a page (Show More), logo or letter,
       one-tap Install; add-ons with behaviorHints.configurationRequired show "Set Up" (a note: open
       <base>/configure on the phone, send the link via the phone page or Install from URL). Kept in
-      playbox/addon-catalogue.json, asked again after a day. Which list answers on the tablet is NOT
-      checked yet (neither host is reachable from the build session). Add-ons are web services: they add
+      playbox/addon-catalogue.json, asked again after a day. Both lists answer on the tablet (bridge 0004,
+      2026-12-11): api.strem.io 135 add-ons (205 KB, 3.7 s), stremio-addons.net 646 (1.3 MB, 12.9 s). Add-ons are web services: they add
       Discover rows, kinds of content, sources and subtitles; none can run code on the tablet, so none
       can change Margin's own look. Discover now lists catalogs of any type (a required genre takes its
       first choice: catalog/<type>/<id>/genre=X.json) and shows a chip per type when add-ons bring more
