@@ -2655,13 +2655,14 @@ func (c *console) videoOverlay() []*ovPart {
 	if v.hud != "" && time.Now().Before(v.hudUntil) {
 		low := loading || !v.controls
 		parts = append(parts, c.ovKeep("hud", fmt.Sprint(v.hud, low), func(func(string, image.Rectangle)) *ovPart {
-			hw := ui.TextWidth(f.title, visual(v.hud)) + 100
+			// Never wider than the screen: a long video title ran off both edges (2026-12-11).
+			hw := min(ui.TextWidth(f.title, visual(v.hud))+100, W-120)
 			hp := newOvPart(hw, 110, (W-hw)/2, H/2+150)
 			if low {
 				hp.y = H/2 - 55
 			}
 			ovRound(hp.img, hp.img.Rect, 40, ovGlass)
-			ovTextCenter(hp.img, f.title, hw/2, 55, v.hud)
+			ovTextCenter(hp.img, f.title, hw/2, 55, clip(f.title, v.hud, hw-80))
 			return hp.seal()
 		}))
 	}
