@@ -1626,6 +1626,23 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       0003 after install: related 20 in 1.4 s, comments 0.6 s, likes 0.4 s, channel feed 0.2 s, ytinfo
       10.9 s and 5.0 s. Router 192.168.100.1 answers DNS. Related videos had 0 views: lockupViewModel keeps
       them elsewhere (now read from any "N views" text in the item).
+- [ ] **Our own kernel through kexec (2026-12-11, bridge 0005 on margin-results claude/kind-ptolemy-ln91nw;
+      user: "change the Condor kernel").** Flashing a kernel stays impossible (signatures), but **kexec is
+      compiled into Condor's kernel**: /proc/kallsyms has `T sys_kexec_load`, `kernel_kexec`,
+      `machine_kexec`, `crash_kexec` (kernel/kexec.c and machine_kexec_32.c are only built with
+      CONFIG_KEXEC=y, and crash_kexec is an empty inline without it), so no module is needed: the
+      kexec_load syscall itself can start another kernel from RAM (nothing written to the flash; a
+      failed start = the tablet hangs or restarts, then boots Condor's kernel as today). Also found:
+      modules_disabled 0, every module's vermagic `3.4.34 SMP preempt mod_unload ATOM` (no modversions,
+      no signing), kptr_restrict 2, no /proc/config.gz, cmdline `androidboot.hardware=redhookbay`
+      (Intel's Clover Trail+ reference board), RAM 0x01000000-0x36feffff + 0x379fd400-0x7eeff3ff,
+      kernel code at 0x01200000. A self-built 3.4.34 kernel with the same config could load Condor's
+      own binary modules (sgx GPU, bcm4330 Wi-Fi). Open questions for the first test: Intel MID
+      kernels need boot_params.hardware_subarch = 3 (MRST), which Intel's bootstub sets and kexec-tools
+      may not (no /sys/kernel/boot_params on 3.4); the APs and devices after kexec. Bridge 0006 (read
+      only) copies the boot slot to /root/kexec and splits it. **The first `kexec -e` (restart into
+      Condor's own kernel the kexec way) needs the user's go-ahead; it can hang the tablet until a
+      long press of power.**
 - [x] **DNS over HTTPS fallback (2026-12-11, dns_doh.go, proxy.go, update.sh; user's photo: `update`
       failed, "Could not resolve host: codeload.github.com (Timeout while contacting DNS servers)" and
       the proxy's 502, Wi-Fi icon on).** No DNS server answered on port 53 (router, 1.1.1.1, 8.8.8.8).
