@@ -159,6 +159,7 @@ func main() {
 			c.startTimerTicks()
 			go c.statusLoop()
 			go c.statsLoop()
+			go c.speedLoop()
 			go c.ytOpenWatch()
 			go func() { // full speed once Wi-Fi has joined (lock.go powerSave)
 				for _, d := range []time.Duration{5 * time.Second, 40 * time.Second, 120 * time.Second} {

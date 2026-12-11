@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"image/color"
+	"io"
 	"log"
+	"net/http"
 	"time"
 
 	"margin-init/ui"
@@ -17,7 +20,7 @@ import (
 // rest of the bar, so a full redraw shows it too.
 
 const (
-	statsW   = 460 // the strip's width, centred on the bar (clear of the date and the Wi-Fi)
+	statsW   = 640 // the strip's width, centred on the bar (clear of the date and the Wi-Fi)
 	statsGap = 200 // from where RAM's text starts to where CPU's does: fixed, so nothing jitters
 )
 
@@ -26,6 +29,7 @@ type barStats struct {
 	havePr bool
 	ramKB  int
 	cpu    int    // percent, 0-100
+	dl     string // last download speed test ("DL 6.9 Mb/s"; "" = none yet), speedLoop
 	text   string // what the bar shows now ("" = nothing sampled yet)
 	drawn  string // what's painted on the screen
 }
@@ -50,7 +54,7 @@ func (b *barStats) sample() bool {
 		b.cpu = min(max(b.cpu, 0), 100)
 		b.ramKB = used
 		r, c := barStatsText(b.ramKB, b.cpu)
-		b.text = r + "  " + c
+		b.text = r + "  " + c + "  " + b.dl
 	}
 	b.prev, b.havePr = cur, true
 	return ok
@@ -77,6 +81,9 @@ func (c *console) paintStats(img *image.RGBA, ox int, fg color.RGBA) {
 	x := ox + 20 // inside the strip
 	ui.DrawText(img, f.caption, x, y, fg, ram)
 	ui.DrawText(img, f.caption, x+statsGap, y, fg, cpu)
+	if b.dl != "" {
+		ui.DrawText(img, f.caption, x+2*statsGap, y, fg, b.dl)
+	}
 	b.drawn = b.text
 }
 
@@ -118,4 +125,43 @@ func (c *console) statsLoop() {
 	for range time.Tick(time.Second) {
 		c.statsTick()
 	}
+}
+
+// speedLoop measures the download speed every 20 seconds while the screen is on (2026-12-11, the
+// user: "a speed test that updates on the top bar every 20 s for download speed"): 2 MB from
+// Cloudflare's speed test, straight over Wi-Fi (relayClient), shown as "DL 6.9 Mb/s".
+func (c *console) speedLoop() {
+	for range time.Tick(20 * time.Second) {
+		drawMu.Lock()
+		on := c.screenOn
+		drawMu.Unlock()
+		if !on {
+			continue
+		}
+		dl := "DL –"
+		if mbit, err := speedProbe(2_000_000); err == nil {
+			dl = fmt.Sprintf("DL %.1f Mb/s", mbit)
+		}
+		drawMu.Lock()
+		c.stats.dl = dl
+		drawMu.Unlock()
+	}
+}
+
+// speedProbe downloads n bytes and returns the speed in megabits a second.
+func speedProbe(n int) (float64, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", n), nil)
+	t0 := time.Now()
+	resp, err := relayClient().Do(req)
+	if err != nil {
+		return 0, err
+	}
+	defer resp.Body.Close()
+	got, err := io.Copy(io.Discard, resp.Body)
+	if got == 0 {
+		return 0, fmt.Errorf("speed test: nothing came (%v)", err)
+	}
+	return float64(got) * 8 / 1e6 / time.Since(t0).Seconds(), nil
 }
