@@ -61,8 +61,9 @@ type page struct {
 // there alone, instead of the whole page being drawn again (2026-12-03: a series' episode
 // thumbnails came in one by one, each batch redrawing the tall page).
 type coverSlot struct {
-	url string
-	r   image.Rectangle
+	url  string
+	r    image.Rectangle
+	draw func(img *image.RGBA) // paints it (else the cover is copied in)
 }
 
 func (p *page) hit(x, y int) string {

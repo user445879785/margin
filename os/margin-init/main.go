@@ -76,6 +76,8 @@ func main() {
 			os.Exit(runHWPlay(os.Args[2:]))
 		case "bt": // margin-init bt scan | connect <name>: Bluetooth through Android's stack, a test (bt_linux.go)
 			os.Exit(runBT(os.Args[2:]))
+		case "ytsocial": // margin-init ytsocial <id> [channel]: comments, likes, a channel's dates (ytsocial.go)
+			os.Exit(runYtSocial(os.Args[2:]))
 		case "ytinfo": // margin-init ytinfo <id>...: time opening YouTube videos as the player does (ytinfo_linux.go)
 			os.Exit(runYtInfo(os.Args[2:]))
 		case "upscale": // margin-init upscale <photo> [out.jpg]: enlarge a photo to 8K (upscale_send.go)

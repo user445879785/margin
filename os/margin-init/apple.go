@@ -603,3 +603,31 @@ func iconRefresh(img *image.RGBA, cx, cy, r int, c color.RGBA) {
 	line(img, ex, ey, ex-14, ey-2, 5, c)
 	line(img, ex, ey, ex+2, ey+14, 5, c)
 }
+
+// iconReload: a round arrow turning clockwise (lucide's rotate-ccw, mirrored), size pixels.
+func iconReload(img *image.RGBA, cx, cy, size int, c color.RGBA) {
+	m := lucideMask("rotate-ccw", size)
+	if m == nil {
+		iconRefresh(img, cx, cy, size/2, c)
+		return
+	}
+	x0, y0 := cx-size/2, cy-size/2
+	for y := 0; y < size; y++ {
+		for x := 0; x < size; x++ {
+			a := m.Pix[y*m.Stride+(size-1-x)]
+			if a == 0 {
+				continue
+			}
+			px, py := x0+x, y0+y
+			if !(image.Point{px, py}).In(img.Rect) {
+				continue
+			}
+			o := img.PixOffset(px, py)
+			k := uint32(a)
+			for i, v := range []uint8{c.R, c.G, c.B} {
+				img.Pix[o+i] = uint8((uint32(v)*k + uint32(img.Pix[o+i])*(255-k)) / 255)
+			}
+			img.Pix[o+3] = 255
+		}
+	}
+}

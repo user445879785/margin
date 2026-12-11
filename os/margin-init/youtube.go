@@ -246,7 +246,7 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 		c.yt.pf = append(c.yt.pf, v.ID)
 	}
 	gap := 26
-	band := image.Rect(0, y-10, c.s.W, y+ytCardH+130)
+	band := image.Rect(0, y-10, c.s.W, y+ytCardH+170)
 	ids := make([]string, len(vs))
 	for i, v := range vs {
 		ids[i] = c.ytItemID(v)
@@ -270,15 +270,16 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 				}
 				apText(img, f.captionBold, x, r.Max.Y+38+i*34, apLabel, clip(f.captionBold, l, ytCardW))
 			}
-			var parts []string // the channel, views and when, as YouTube's cards
-			for _, s := range []string{v.Channel, ytViews(v.Views), ytAgo(v.Uploaded)} {
-				if s != "" {
-					parts = append(parts, s)
-				}
+			// The channel, views and when, as YouTube's cards; likes and dislikes under them.
+			ly := r.Max.Y + 38 + min(len(lines), 2)*34
+			apText(img, f.caption, x, ly, apSecondary, clip(f.caption, ytCardSub(v, true), ytCardW))
+			if x > -ytCardW && x < c.s.W+ytCardW {
+				votesNeed(v.ID)
 			}
-			sub := strings.Join(parts, " · ")
-			apText(img, f.caption, x, r.Max.Y+38+min(len(lines), 2)*34, apSecondary, clip(f.caption, sub, ytCardW))
-			btns = append(btns, button{ids[k], image.Rect(x, y, x+ytCardW, r.Max.Y+120)})
+			if lt := votesText(v.ID); lt != "" {
+				apText(img, f.caption, x, ly+34, apSecondary, clip(f.caption, lt, ytCardW))
+			}
+			btns = append(btns, button{ids[k], image.Rect(x, y, x+ytCardW, r.Max.Y+150)})
 		}
 		p.setRowButtons(id, btns)
 	}
@@ -288,30 +289,45 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 	r.covers = map[string]bool{}
 	for _, v := range vs {
 		r.covers[v.thumb()] = true
+		r.covers["votes:"+v.ID] = true // its likes, when they come (youtube_votes.go)
 	}
-	return y + ytCardH + 136
+	return y + ytCardH + 176
 }
 
-// ytList is a video as a wide row (search results, a channel's videos).
+// ytListRow is a video as a wide row (search results, a channel's videos): the title, the
+// channel, views and when, likes and dislikes. Its picture and its likes are painted in place
+// when they come (page.slots), not by drawing the whole page again: a page redrawn under the
+// finger for every thumbnail made scrolling through results jump.
 func (c *console) ytListRow(p *page, v ytVideo, y int) int {
 	f := apple()
 	w, mx := c.s.W, pageGutter
 	tr := image.Rect(mx, y, mx+400, y+225)
 	c.ytThumb(p.img, tr, v)
+	p.slots = append(p.slots, coverSlot{url: v.thumb(), r: tr, draw: func(img *image.RGBA) {
+		c.ytThumb(img, tr, v)
+	}})
 	tx := tr.Max.X + 30
-	for i, l := range wrapText(f.headline, v.Title, w-mx-tx) {
-		if i == 3 {
-			break
-		}
+	tl := wrapText(f.headline, v.Title, w-mx-tx)
+	for i, l := range tl[:min(len(tl), 2)] {
 		apText(p.img, f.headline, tx, y+40+i*42, apLabel, clip(f.headline, l, w-mx-tx))
 	}
-	sub := []string{}
-	for _, s := range []string{v.Channel, ytViews(v.Views), ytAgo(v.Uploaded)} {
-		if s != "" {
-			sub = append(sub, s)
+	ly := y + 40 + min(len(tl), 2)*42 + 4
+	if v.Channel != "" {
+		apText(p.img, f.caption, tx, ly, apSecondary, clip(f.caption, v.Channel, w-mx-tx))
+		ly += 36
+	}
+	apText(p.img, f.caption, tx, ly, apSecondary, clip(f.caption, ytCardSub(v, false), w-mx-tx))
+	ly += 36
+	votesNeed(v.ID)
+	lr := image.Rect(tx, ly-30, w-mx, ly+10)
+	likes := func(img *image.RGBA) {
+		ui.Fill(img, lr, apBG)
+		if lt := votesText(v.ID); lt != "" {
+			apText(img, f.caption, tx, ly, apSecondary, clip(f.caption, lt, w-mx-tx))
 		}
 	}
-	apText(p.img, f.caption, tx, y+200, apSecondary, clip(f.caption, strings.Join(sub, " · "), w-mx-tx))
+	likes(p.img)
+	p.slots = append(p.slots, coverSlot{url: "votes:" + v.ID, r: lr, draw: likes})
 	p.buttons = append(p.buttons, button{c.ytItemID(v), image.Rect(mx, y, w-mx, y+225)})
 	return y + 255
 }
@@ -362,6 +378,7 @@ func (c *console) ytPage() *page {
 		return c.ytChannelPage()
 	}
 	c.ytSetup()
+	c.votesWatch()
 	c.yt.pf = c.yt.pf[:0]
 	ytPrefetchAllowed = func() bool { // the loop's own goroutine: takes drawMu itself
 		drawMu.Lock()
@@ -380,17 +397,30 @@ func (c *console) ytPage() *page {
 		topics = append(topics, ytData.Topics...)
 		chs = append(chs, ytData.Channels...)
 	})
-	h := marginTabsH + 600 + (4+len(topics))*(ytCardH+260) + len(c.yt.results)*255 + 600
+	h := marginTabsH + 600 + (4+len(topics))*(ytCardH+300) + 600
+	if c.yt.query != "" { // results only: no empty screens to scroll into under them
+		h = marginTabsH + 700 + max(len(c.yt.results), 5)*255 + 300
+	}
 	img := canvas(w, max(h, c.viewH()))
 	ui.Fill(img, img.Rect, apBG)
 	p := &page{img: img}
 	c.booksTabs(p, "pbt:youtube")
 	y := marginTabsH + 20
 	apText(img, f.largeTitle, mx, y+80, apLabel, "YouTube")
-	if c.yt.sel == nil { // refresh: a round button at the title's right
-		rr := image.Rect(w-mx-84, y+12, w-mx, y+96)
-		ui.RoundRect(img, rr, 42, apCard2)
-		iconRefresh(img, (rr.Min.X+rr.Max.X)/2, (rr.Min.Y+rr.Max.Y)/2, 20, apBlue)
+	if c.yt.sel == nil { // refresh: a capsule at the title's right (2026-12-11: the round one looked odd)
+		busy := false
+		for k := range c.yt.refresh {
+			busy = busy || c.yt.loading[k]
+		}
+		label := "Refresh"
+		if busy || c.yt.searching {
+			label = "Refreshing…"
+		}
+		bw := ui.TextWidth(f.callout, label) + 110
+		rr := image.Rect(w-mx-bw, y+22, w-mx, y+92)
+		ui.RoundRect(img, rr, 35, apCard2)
+		iconReload(img, rr.Min.X+42, (rr.Min.Y+rr.Max.Y)/2, 34, apBlue)
+		apText(img, f.callout, rr.Min.X+72, (rr.Min.Y+rr.Max.Y)/2+11, apBlue, label)
 		p.buttons = append(p.buttons, button{"pb:yt:refresh", rr.Inset(-10)})
 	}
 	y += 110
@@ -613,6 +643,15 @@ func (c *console) ytVideoPage() *page {
 	}
 	apText(img, f.callout, mx, y+10, apSecondary, strings.Join(meta, " · "))
 	y += 50
+	votesNeed(v.ID)
+	c.votesWatch()
+	if lt := votesText(v.ID); lt != "" {
+		apText(img, f.callout, mx, y+10, apSecondary, lt)
+		y += 50
+	} else if st.info != nil && st.info.Likes > 0 {
+		apText(img, f.callout, mx, y+10, apSecondary, ytCount(st.info.Likes)+" likes")
+		y += 50
+	}
 	// The channel, and Follow.
 	if v.Channel != "" {
 		apText(img, f.headline, mx, y+52, apLabel, clip(f.headline, v.Channel, w-2*mx-330))
@@ -813,12 +852,28 @@ func ytPrepare(id string) func(*videoReq) error {
 			r.lower = &low
 		}
 		r.chapters, r.subs = in.Chapters, in.Subs
-		for _, s := range in.Subs { // the video's own captions show; automatic ones on CC
-			if strings.HasPrefix(s.ID, "yt:") {
-				r.subLang = s.Lang
-				break
-			}
+		r.subLang = ytAutoSub(in.Subs, pbSettingsNow().NoAutoCC)
+		yv := r.yt
+		yv.ID = id
+		if yv.Title == "" {
+			yv.Title = in.Title
 		}
+		if yv.Channel == "" {
+			yv.Channel = in.Channel
+		}
+		if yv.ChannelID == "" {
+			yv.ChannelID = in.ChannelID
+		}
+		if yv.Uploaded == "" {
+			yv.Uploaded = in.Uploaded
+		}
+		if in.Views > 0 {
+			yv.Views = in.Views
+		}
+		if yv.Duration == 0 {
+			yv.Duration = in.Duration
+		}
+		r.yt, r.ytLikes = yv, in.Likes
 		return nil
 	}
 }
@@ -842,7 +897,9 @@ func (c *console) ytPlay(v ytVideo, t float64) {
 		t = pbLib.resume("yt:"+v.ID, "")
 	}
 	ytData.watched(v)
-	req := videoReq{title: v.Title, item: v.item(), start: t, speed: ytData.speed(v.ChannelID), chapters: nil, onEnd: c.queueNext()}
+	req := videoReq{title: v.Title, item: v.item(), start: t, speed: ytData.speed(v.ChannelID), chapters: nil, onEnd: c.queueNext(), yt: v}
+	votesNeed(v.ID)
+	c.votesWatch()
 	ch := v.ChannelID
 	req.onSpeed = func(s float64) { ytData.setSpeed(ch, s) }
 	id := v.ID
@@ -1102,4 +1159,24 @@ func (c *console) ytSetup() {
 			c.pbRedraw()
 		}
 	}()
+}
+
+// ytAutoSub is the captions a YouTube video starts with (2026-12-11, the user: "add automatic
+// CC to the player"): its own captions, else YouTube's automatic ones in the spoken language;
+// "" when the user turned captions off (CC > Off, kept as NoAutoCC) or there are none.
+func ytAutoSub(subs []addonSubtitle, off bool) string {
+	if off {
+		return ""
+	}
+	for _, s := range subs {
+		if strings.HasPrefix(s.ID, "yt:") {
+			return s.Lang
+		}
+	}
+	for _, s := range subs {
+		if strings.HasPrefix(s.ID, "yt-auto:") {
+			return s.Lang
+		}
+	}
+	return ""
 }

@@ -128,7 +128,7 @@ func TestEpisodeThumbnailPaintedInPlace(t *testing.T) {
 	img := canvas(c.s.W, 3000)
 	ui.Fill(img, img.Rect, apBG)
 	slot := image.Rect(300, 700, 513, 820)
-	c.page = &page{img: img, header: tabsH, slots: []coverSlot{{"ep1", slot}}}
+	c.page = &page{img: img, header: tabsH, slots: []coverSlot{{url: "ep1", r: slot}}}
 	c.pageGen = 7
 	c.blitPage()
 	c.s.Flush()

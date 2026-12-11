@@ -115,6 +115,7 @@ type pbSettings struct {
 	SortChosen2 bool   `json:"sourceSortChosen2,omitempty"` // picked by hand since "Optimal" came (2026-12-04)
 	SkipSilence bool   `json:"skipSilence,omitempty"`       // podcasts: quiet stretches shortened
 	NoHardware  bool   `json:"noVideoHardware,omitempty"`   // films always on the processor (hwvideo.go)
+	NoAutoCC    bool   `json:"noAutoCaptions,omitempty"`    // YouTube: captions start off (2026-12-11: on by default)
 }
 
 var pbClientOnce sync.Once
@@ -1055,7 +1056,7 @@ func (c *console) pbEpisodeRow(p *page, ep metaVideo, y int, last bool) int {
 		ui.RoundRect(img, tr, 12, apCard2)
 		iconPlayTriangle(img, (tr.Min.X+tr.Max.X)/2, (tr.Min.Y+tr.Max.Y)/2, 18, apSecondary)
 		if ep.Thumbnail != "" {
-			p.slots = append(p.slots, coverSlot{ep.Thumbnail, tr})
+			p.slots = append(p.slots, coverSlot{url: ep.Thumbnail, r: tr})
 		}
 	}
 	x, tw := tr.Max.X+28, r.Max.X-tr.Max.X-28-70

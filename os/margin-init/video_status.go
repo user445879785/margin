@@ -51,7 +51,7 @@ func (s videoStatus) key() string { return fmt.Sprint(s) }
 
 // videoStatusPart draws the bar: 56 px tall across the top.
 func (c *console) videoStatusPart(s videoStatus) *ovPart {
-	W := c.s.fbW
+	W := c.videoAreaW()
 	f := apple()
 	p := newOvPart(W, 56, 0, 0)
 	cy := 38

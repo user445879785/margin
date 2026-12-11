@@ -334,7 +334,8 @@ func TestYouTubeTab(t *testing.T) {
 	waitHeld(t, func() bool { vs, _ := ytListNow("topic:Go programming"); return len(vs) == 2 })
 	c.showPage()
 	shot(t, c, "yt-topic")
-	// Search.
+	// Search (with likes known for the first result).
+	seedVotes(t, map[string]ytVotes{"aaaaaaaaaaa": {Likes: 48000, Dislikes: 950, Views: 1500000}})
 	c.tapID("pb:type:ytsearch")
 	c.pb.editing = "learn go"
 	c.pbDone(true)
