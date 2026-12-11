@@ -1626,6 +1626,14 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       0003 after install: related 20 in 1.4 s, comments 0.6 s, likes 0.4 s, channel feed 0.2 s, ytinfo
       10.9 s and 5.0 s. Router 192.168.100.1 answers DNS. Related videos had 0 views: lockupViewModel keeps
       them elsewhere (now read from any "N views" text in the item).
+- [x] **DNS over HTTPS fallback (2026-12-11, dns_doh.go, proxy.go, update.sh; user's photo: `update`
+      failed, "Could not resolve host: codeload.github.com (Timeout while contacting DNS servers)" and
+      the proxy's 502, Wi-Fi icon on).** No DNS server answered on port 53 (router, 1.1.1.1, 8.8.8.8).
+      lookupAll now also asks DoH by address (https://1.1.1.1/dns-query, https://8.8.8.8/resolve, JSON
+      API, no proxy) when port 53 gives nothing in 1.5 s or every server refuses; update.sh's fetch
+      tries `curl --doh-url https://1.1.1.1/dns-query` last. Needs one working update to get in.
+      Also `margin-init ytopen <id> [secs]` (ytopen.go) opens a video in the player and prints its
+      open timeline ("playbox: opened ... in X s" in init.log). **Not verified on the tablet.**
 - [x] **Add-on store with every compatible add-on, storyboard previews, More like this (2026-12-11,
       playbox_store.go, video_storyboard.go, video_more.go, hwvideo.go; user: "an add-ons store with all
       add-ons compatible with our app, one install button, plugins that change layout and add features;
