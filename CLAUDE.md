@@ -1640,9 +1640,27 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       own binary modules (sgx GPU, bcm4330 Wi-Fi). Open questions for the first test: Intel MID
       kernels need boot_params.hardware_subarch = 3 (MRST), which Intel's bootstub sets and kexec-tools
       may not (no /sys/kernel/boot_params on 3.4); the APs and devices after kexec. Bridge 0006 (read
-      only) copies the boot slot to /root/kexec and splits it. **The first `kexec -e` (restart into
+      only, done 2026-12-11): boot slot copied to /root/kexec/boot.img (7687168 bytes, md5 b56446ed...)
+      and split into stub.bin (4096, "Bootstub Version: 1.2", "Cloverview detected", "will use sfi mmap
+      table for e820 table"), bzImage (6072176, version string = the running kernel), ramdisk.gz
+      (1606262), cmdline. bzImage header: protocol 0x20a, relocatable 0, pref_address 0x1200000,
+      **hardware_subarch 0** (offset 0x23C; the bootstub sets 3 = MRST at boot, so a kexec'd copy needs
+      it patched to 3). kexec-tools 2.0.32 installed in Alpine; /sys/firmware/memmap (11 entries) and
+      /sys/firmware/sfi exist, /sys/kernel/boot_params doesn't. SFI v0.81 (SYST at 0xE01F0, MMAP, CPUS,
+      APIC, MTMR...), 4 logical CPUs (Z2580, pae nx vmx). Next test (needs the user's yes): patch
+      0x23C=3 in the /root copy, `kexec -l` with /proc/cmdline + ramdisk, `kexec -e`. **The first `kexec -e` (restart into
       Condor's own kernel the kexec way) needs the user's go-ahead; it can hang the tablet until a
       long press of power.**
+- [x] **Speed bits (2026-12-11; user: Wi-Fi off didn't work, "add a speed test", "make the CPU and
+      Wi-Fi faster", "download speed in the top bar every 20 s").** Settings > Wi-Fi: the switch turns
+      off even while joining (wifiUI.stopping, `wifi off` ends a hung join). Terminal: `speedtest`
+      (/usr/local/bin/speedtest written at boot: 25 MB down / 5 MB up to speed.cloudflare.com, ping)
+      and a "speed" shortcut after "wifi". Screen on: every core online, governor performance,
+      min freq = max, Wi-Fi power_save off (lock.go powerSave(false), also 5/45/165 s after start);
+      screen off restores powersave. Status bar: "DL x.x Mb/s" after the CPU (barstats.go speedLoop:
+      2 MB from speed.cloudflare.com every 20 s while the screen is on, ~360 MB an hour; "DL –" on a
+      failure; strip 640 px). First speedtest on the old build: 6.9 down / 7.5 up Mbit/s, ping 148 ms
+      (BCM4330: 2.4 GHz, one antenna). **Not verified on the tablet.**
 - [x] **DNS over HTTPS fallback (2026-12-11, dns_doh.go, proxy.go, update.sh; user's photo: `update`
       failed, "Could not resolve host: codeload.github.com (Timeout while contacting DNS servers)" and
       the proxy's 502, Wi-Fi icon on).** No DNS server answered on port 53 (router, 1.1.1.1, 8.8.8.8).

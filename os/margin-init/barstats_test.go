@@ -125,3 +125,14 @@ func TestBarStatsTick(t *testing.T) {
 		t.Fatal("the baseline should be dropped while the screen is off")
 	}
 }
+
+// The download speed sits after the CPU in the bar (shot: status-bar-speed).
+func TestBarStatsDownloadShot(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	c.stats.ramKB, c.stats.cpu, c.stats.dl = 800*1024, 12, "DL 6.9 Mb/s"
+	c.stats.text = "RAM 0.8 GB  CPU 12%  DL 6.9 Mb/s"
+	c.redrawAll()
+	drawMu.Unlock()
+	shot(t, c, "status-bar-speed")
+}
