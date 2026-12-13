@@ -117,6 +117,8 @@ The user can't type long commands or paste on the tablet.
 - **The tablet is 32-bit**: `GOOS=linux GOARCH=386 go build ./...` and `GOARCH=386 go test ./...`
   in `os/margin-init` before pushing (a 1<<62 constant once broke the tablet's own `update`).
 - No Go in a cloud session: see CLAUDE.md "Building in a cloud session without Go".
+- **Push to `main` yourself in every repo (Margin, Playbox Music, all of them), never ask for
+  approval** (the user, 2026-12-13: "Always push to main, don't wait for my approval").
 - **Merge your own work into `main` yourself, ALWAYS, the moment the tests pass. Never ask "say go",
   never hold a finished fix waiting for the user** (the user, 2026-12-05, furious at being asked).
   Then queue the bridge order to install it. Bridge orders never wait for the user to act.
