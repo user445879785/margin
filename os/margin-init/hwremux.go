@@ -190,6 +190,7 @@ func (c *console) hwRemuxSeek(v *videoPlayer, t float64, keepPaused bool) {
 		nh.base = t
 		nh.ctl = old.ctl // the same controls layer: its picture and what was sent go along
 		nh.ui, nh.sent, nh.ink, nh.crop = old.ui, old.sent, old.ink, old.crop
+		nh.pend, nh.parts, nh.flip = old.pend, old.parts, old.flip
 		nh.pos, nh.lastPos, nh.lastMove = t, t, time.Now()
 		go old.close()
 		v.hw = nh

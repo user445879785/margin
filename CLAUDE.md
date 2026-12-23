@@ -1661,6 +1661,20 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       2 MB from speed.cloudflare.com every 20 s while the screen is on, ~360 MB an hour; "DL –" on a
       failure; strip 640 px). First speedtest on the old build: 6.9 down / 7.5 up Mbit/s, ping 148 ms
       (BCM4330: 2.4 GHz, one antenna). **Not verified on the tablet.**
+- [x] **Player answers the finger at once (2026-12-23, video_press.go, hwvideo.go, video.go; user: "the
+      player for playbox is so slow interactively").** Found on the PC (TestPlayerTouchSpeed,
+      MARGIN_SPEED=1): over a chip film, showing the controls sent 7.4 MB to the graphics chip and
+      *hiding* them 7 MB of nothing, and a slide's frames queued up to 24 MB behind the finger. Now
+      hwCompose composes only the rows of parts that changed, hwSend sends only what differs inside
+      the part that shows (hiding = one crop; what's left outside is kept in h.pend), and one picture
+      is on its way at a time, the latest next (uiBusy/uiDone): show 7420 -> 61 KB, hide 7007 -> 0 KB,
+      play/pause 3.6 -> 0.2 ms. On the processor a frame is put together by several threads (inBands;
+      3.8 -> 2.5 ms with the controls up; it held the lock longer than the film's frame time). The
+      clock's capsule is its own part, ovRound measures only corners, and the controls are drawn
+      once unseen when the film begins (videoWarm). Feel: a control lights up on touch-down
+      (videoPress), and taps on ±10 (or a side) add up and seek once, 350 ms after the last
+      (videoNudge; each tap restarted the stream). Tests: video_press_test.go,
+      player_speed_test.go. **Not verified on the tablet.**
 - [x] **DNS over HTTPS fallback (2026-12-11, dns_doh.go, proxy.go, update.sh; user's photo: `update`
       failed, "Could not resolve host: codeload.github.com (Timeout while contacting DNS servers)" and
       the proxy's 502, Wi-Fi icon on).** No DNS server answered on port 53 (router, 1.1.1.1, 8.8.8.8).

@@ -69,14 +69,15 @@ type hwPlayer struct {
 	in      io.WriteCloser
 	qmu     sync.Mutex // the queue for the helper (send, sendUI, writeLoop)
 	queue   []hwItem
-	qbytes  int
+	uiLeft  int    // pictures of the controls queued or being written
+	uiLate  bool   // a newer one waits for them (hwSend)
+	again   func() // sends it, once they are out
 	qclosed bool
 	poke    chan struct{}
 	wdone   chan struct{}
-	resync  atomic.Bool // controls dropped from the queue: send the whole layer again
-	remux   *hwRemux    // the sound converted (hwremux.go): positions count from base
-	ctl     hwControls  // where the controls are drawn (marginsf's layer); nil: the helper's own
-	ctlErr  bool        // (writeLoop) a call to it failed: said once
+	remux   *hwRemux   // the sound converted (hwremux.go): positions count from base
+	ctl     hwControls // where the controls are drawn (marginsf's layer); nil: the helper's own
+	ctlErr  bool       // (writeLoop) a call to it failed: said once
 	base    float64
 	gen     int  // under drawMu: bumped by each restart of a converted stream (hwRemuxSeek)
 	leaving bool // under drawMu: being replaced (hwRemuxSeek): its reports are ignored
@@ -98,8 +99,11 @@ type hwPlayer struct {
 	seekAt          time.Time
 	keepPaused      bool
 	notPlaying      int
-	ui, sent        []byte   // the controls layer (native landscape, RGBA premultiplied): composed, and as the helper has it
-	ink             [][2]int // per native row, the columns holding ink
+	ui, sent        []byte    // the controls layer (native landscape, RGBA premultiplied): composed, and as the helper has it
+	ink             [][2]int  // per native row, the columns holding ink
+	pend            [][2]int  // per native row, the columns where sent may differ from ui
+	parts           []*ovPart // what ui was composed from: only rows of parts that changed are composed again
+	flip            bool      // ui is composed turned half a turn
 	crop            image.Rectangle
 	cropSent        bool
 }
@@ -108,9 +112,9 @@ type hwPlayer struct {
 // screen's lock never waits on the pipe. (2026-12-04, user: after a drag through the film
 // nothing answered for 10 s: Android's player can block a command for as long as the torrent
 // takes to bring the data, and with it the helper's reading, the pipe, and every send made
-// under drawMu.) A newer volume or seek replaces one still waiting; if the controls pile up
-// (the helper stuck), they are dropped and sent again whole once it reads again.
-const hwQueueMax = 24 << 20
+// under drawMu.) A newer volume or seek replaces one still waiting. The controls never pile up:
+// while a picture of them is on its way the next waits, and only the latest goes (hwSend), so
+// they stay at the finger however slow the way to the graphics chip is.
 
 // send queues one command line for the helper.
 func (h *hwPlayer) send(format string, a ...any) error {
@@ -141,7 +145,7 @@ func (h *hwPlayer) sendUI(x, y, w, hh, W int, pix []byte) error {
 		for r := y; r < y+hh; r++ {
 			buf = append(buf, pix[(r*W+x)*4:(r*W+x+w)*4]...)
 		}
-		h.queueCtl(func() error { return d.controls(x, y, w, hh, buf) }, false, len(buf))
+		h.queueCtl(func() error { return d.controls(x, y, w, hh, buf) }, true, false)
 		return nil
 	}
 	buf := make([]byte, 0, 32+w*hh*4)
@@ -160,17 +164,7 @@ func (h *hwPlayer) queueUI(buf []byte) error {
 		return errors.New("the helper is closing")
 	}
 	h.queue = append(h.queue, hwItem{b: buf, ui: true})
-	h.qbytes += len(buf)
-	if h.qbytes > hwQueueMax { // the helper isn't reading: keep the commands, resend the controls later
-		kept := h.queue[:0]
-		for _, q := range h.queue {
-			if !q.ui {
-				kept = append(kept, q)
-			}
-		}
-		h.queue, h.qbytes = kept, 0
-		h.resync.Store(true)
-	}
+	h.uiLeft++
 	h.qmu.Unlock()
 	h.wake()
 	return nil
@@ -193,7 +187,7 @@ type hwControls interface {
 }
 
 // queueCtl queues a call to the controls' layer, in order with the rest.
-func (h *hwPlayer) queueCtl(fn func() error, show bool, n int) {
+func (h *hwPlayer) queueCtl(fn func() error, ui, show bool) {
 	h.qmu.Lock()
 	if h.qclosed {
 		h.qmu.Unlock()
@@ -203,21 +197,14 @@ func (h *hwPlayer) queueCtl(fn func() error, show bool, n int) {
 		for i, q := range h.queue {
 			if q.show {
 				h.queue = append(h.queue[:i], h.queue[i+1:]...)
+				h.uiLeft--
 				break
 			}
 		}
 	}
-	h.queue = append(h.queue, hwItem{fn: fn, ui: n > 0, show: show, b: make([]byte, 0, n)})
-	h.qbytes += n
-	if h.qbytes > hwQueueMax {
-		kept := h.queue[:0]
-		for _, q := range h.queue {
-			if !q.ui {
-				kept = append(kept, q)
-			}
-		}
-		h.queue, h.qbytes = kept, 0
-		h.resync.Store(true)
+	h.queue = append(h.queue, hwItem{fn: fn, ui: ui, show: show})
+	if ui || show {
+		h.uiLeft++
 	}
 	h.qmu.Unlock()
 	h.wake()
@@ -236,7 +223,7 @@ func (h *hwPlayer) writeLoop() {
 	for {
 		h.qmu.Lock()
 		q := h.queue
-		h.queue, h.qbytes = nil, 0
+		h.queue = nil
 		closing := h.qclosed
 		h.qmu.Unlock()
 		for _, it := range q {
@@ -245,10 +232,11 @@ func (h *hwPlayer) writeLoop() {
 					h.ctlErr = true // once a film: it would say so at every change
 					log.Printf("playbox: controls layer: %v", err)
 				}
-				continue
-			}
-			if _, err := h.in.Write(it.b); err != nil {
+			} else if _, err := h.in.Write(it.b); err != nil {
 				return
+			}
+			if it.ui || it.show {
+				h.uiDone()
 			}
 		}
 		if len(q) > 0 {
@@ -259,6 +247,31 @@ func (h *hwPlayer) writeLoop() {
 		}
 		<-h.poke
 	}
+}
+
+// uiDone: a picture of the controls is out; with none left, the one that waited goes.
+func (h *hwPlayer) uiDone() {
+	h.qmu.Lock()
+	h.uiLeft--
+	var again func()
+	if h.uiLeft == 0 && h.uiLate {
+		h.uiLate, again = false, h.again
+	}
+	h.qmu.Unlock()
+	if again != nil {
+		go again() // takes drawMu, whose holder may be waiting for this queue to close
+	}
+}
+
+// uiBusy: a picture of the controls is still on its way; again is called when it's out.
+func (h *hwPlayer) uiBusy(again func()) bool {
+	h.qmu.Lock()
+	defer h.qmu.Unlock()
+	if h.uiLeft > 0 {
+		h.uiLate, h.again = true, again
+		return true
+	}
+	return false
 }
 
 // close stops the helper (the layers go with it).
@@ -863,11 +876,11 @@ func (c *console) hwSync(v *videoPlayer) {
 	h.shown, h.cropSent = vis, false
 	if vis {
 		h.send("show")
-		c.hwCrop(h)
+		c.hwSend(v)
 	} else {
 		h.send("hide")
 		if d := h.ctl; d != nil {
-			h.queueCtl(func() error { return d.controlsShow(image.Rectangle{}) }, true, 0)
+			h.queueCtl(func() error { return d.controlsShow(image.Rectangle{}) }, false, true)
 		}
 	}
 }
@@ -913,8 +926,6 @@ func (c *console) hwStop(v *videoPlayer) {
 	}
 }
 
-// hwRows lays the overlay parts crossing landscape rows y0..y1-1 into the controls layer and
-// sends what changed. Caller holds drawMu.
 // overScale is d*k/255 for each of the 4 bytes of d, two at a time (premultiplied "over").
 func overScale(d, k uint32) uint32 {
 	rb := (d & 0xff00ff) * k
@@ -924,40 +935,87 @@ func overScale(d, k uint32) uint32 {
 	return rb | ga<<8
 }
 
-func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
+// hwCompose brings the controls layer to parts: the rows of parts that came, went or changed
+// are composed again, and what differs inside the part of the layer that shows is sent.
+// Caller holds drawMu.
+func (c *console) hwCompose(v *videoPlayer, parts []*ovPart) {
 	h := v.hw
 	W, H := c.s.fbW, c.s.fbH
-	y0, y1 = max(y0, 0), min(y1, H)
-	if y0 >= y1 {
-		return
-	}
+	flip := pbSettingsNow().Flip
+	whole := false
 	if h.ui == nil {
 		if d := h.ctl; d != nil { // start from a clear layer
-			h.queueCtl(d.controlsOff, false, 0)
+			h.queueCtl(d.controlsOff, false, false)
 		}
 		h.ui, h.sent = make([]byte, W*H*4), make([]byte, W*H*4)
-		h.ink = make([][2]int, H)
+		h.ink, h.pend = make([][2]int, H), make([][2]int, H)
 		for i := range h.ink {
-			h.ink[i] = [2]int{W, 0}
+			h.ink[i], h.pend[i] = [2]int{W, 0}, [2]int{W, 0}
+		}
+		whole = true
+	}
+	whole = whole || flip != h.flip
+	h.flip = flip
+	rows := make([]bool, H)
+	mark := func(p *ovPart) {
+		for y := max(p.y, 0); y < min(p.y+p.img.Rect.Dy(), H); y++ {
+			rows[y] = true
 		}
 	}
-	all := h.resync.Swap(false) // controls were dropped from the queue: every row goes again
-	if all {
-		clear(h.sent)
-		h.cropSent = false
+	for _, p := range parts {
+		if whole || p.redrawn || !holdsPart(h.parts, p) {
+			mark(p)
+		}
 	}
-	flip := pbSettingsNow().Flip
-	ny0, ny1 := y0, y1
-	if flip {
-		ny0, ny1 = H-y1, H-y0
+	for _, p := range h.parts {
+		if whole || !holdsPart(parts, p) {
+			mark(p)
+		}
 	}
-	old := make([][2]int, ny1-ny0)
-	for ny := ny0; ny < ny1; ny++ {
-		ink := h.ink[ny]
-		old[ny-ny0] = ink
+	if whole {
+		for y := range rows {
+			rows[y] = true
+		}
+	}
+	h.parts = append(h.parts[:0], parts...)
+	for y := 0; y < H; {
+		if !rows[y] {
+			y++
+			continue
+		}
+		y0 := y
+		for y < H && rows[y] {
+			y++
+		}
+		c.hwRows(h, y0, y, parts)
+	}
+	c.hwSend(v)
+}
+
+// holdsPart: ps has p, the same picture at the same place.
+func holdsPart(ps []*ovPart, p *ovPart) bool {
+	for _, q := range ps {
+		if q == p || q.img == p.img && q.x == p.x && q.y == p.y {
+			return true
+		}
+	}
+	return false
+}
+
+// hwRows lays the overlay parts crossing landscape rows y0..y1-1 into h.ui. Caller holds drawMu.
+func (c *console) hwRows(h *hwPlayer, y0, y1 int, parts []*ovPart) {
+	W, H := c.s.fbW, c.s.fbH
+	flip := h.flip
+	for ly := y0; ly < y1; ly++ {
+		ny := ly
+		if flip {
+			ny = H - 1 - ly
+		}
+		ink, pend := h.ink[ny], &h.pend[ny]
 		if ink[0] < ink[1] {
 			clear(h.ui[(ny*W+ink[0])*4 : (ny*W+ink[1])*4])
 		}
+		pend[0], pend[1] = min(pend[0], ink[0]), max(pend[1], ink[1])
 		h.ink[ny] = [2]int{W, 0}
 	}
 	for _, p := range parts {
@@ -1004,32 +1062,65 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 			}
 		}
 	}
-	// Runs of rows that changed, each with the columns ink was in before or now.
+	for ly := y0; ly < y1; ly++ {
+		ny := ly
+		if flip {
+			ny = H - 1 - ly
+		}
+		ink, pend := h.ink[ny], &h.pend[ny]
+		pend[0], pend[1] = min(pend[0], ink[0]), max(pend[1], ink[1])
+	}
+}
+
+// hwSend sends what differs in the part of the controls layer that has ink, and shows that part.
+// What went away outside it isn't sent: it's cropped away, and kept in h.pend for when it would
+// show again. (Hiding the controls sent 7 MB of nothing, showing them again the same 7 MB back:
+// 2026-12-23, user: "the player is so slow interactively".) Caller holds drawMu.
+func (c *console) hwSend(v *videoPlayer) {
+	h := v.hw
+	if !h.shown || h.ui == nil {
+		return
+	}
+	if h.uiBusy(func() {
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		if c.vid == v && v.hw == h {
+			c.hwSend(v)
+		}
+	}) {
+		return
+	}
+	W := c.s.fbW
+	r := image.Rectangle{}
+	for ny, ink := range h.ink {
+		if ink[0] < ink[1] {
+			r = r.Union(image.Rect(ink[0], ny, ink[1], ny+1))
+		}
+	}
+	// Runs of rows that changed, each with the columns that did.
 	run, rx0, rx1 := -1, W, 0
 	flush := func(end int) {
-		if run >= 0 && rx0 < rx1 {
+		if run >= 0 {
 			h.sendUI(rx0, run, rx1-rx0, end-run, W, h.ui)
 			if h.ctl != nil {
 				h.cropSent = false // its picture is posted with the show that follows
 			}
-			for r := run; r < end; r++ {
-				copy(h.sent[(r*W+rx0)*4:(r*W+rx1)*4], h.ui[(r*W+rx0)*4:(r*W+rx1)*4])
+			for y := run; y < end; y++ {
+				copy(h.sent[(y*W+rx0)*4:(y*W+rx1)*4], h.ui[(y*W+rx0)*4:(y*W+rx1)*4])
 			}
 		}
 		run, rx0, rx1 = -1, W, 0
 	}
-	from, to := ny0, ny1
-	if all {
-		from, to = 0, H
-	}
-	for ny := from; ny < to; ny++ {
-		n := h.ink[ny]
-		o := n
-		if ny >= ny0 && ny < ny1 {
-			o = old[ny-ny0]
+	for ny := r.Min.Y; ny < r.Max.Y; ny++ {
+		pend := &h.pend[ny]
+		x0, x1 := max(pend[0], r.Min.X), min(pend[1], r.Max.X)
+		if pend[0] >= r.Min.X && pend[1] <= r.Max.X {
+			*pend = [2]int{W, 0}
 		}
-		x0, x1 := min(o[0], n[0]), max(o[1], n[1])
-		if x0 >= x1 || bytes.Equal(h.ui[(ny*W+x0)*4:(ny*W+x1)*4], h.sent[(ny*W+x0)*4:(ny*W+x1)*4]) {
+		if x0 < x1 {
+			x0, x1 = diffSpan(h.ui[ny*W*4:(ny+1)*W*4], h.sent[ny*W*4:(ny+1)*W*4], x0, x1)
+		}
+		if x0 >= x1 {
 			flush(ny)
 			continue
 		}
@@ -1038,35 +1129,41 @@ func (c *console) hwRows(v *videoPlayer, y0, y1 int, parts []*ovPart) {
 		}
 		rx0, rx1 = min(rx0, x0), max(rx1, x1)
 	}
-	flush(to)
-	c.hwCrop(h)
-}
-
-// hwCrop shows the controls layer over the part that has ink (nothing: hidden).
-func (c *console) hwCrop(h *hwPlayer) {
-	if !h.shown {
-		return
-	}
-	r := image.Rectangle{}
-	for ny, ink := range h.ink {
-		if ink[0] < ink[1] {
-			r = r.Union(image.Rect(ink[0], ny, ink[1], ny+1))
-		}
-	}
+	flush(r.Max.Y)
 	if h.cropSent && r == h.crop {
 		return
 	}
 	h.crop, h.cropSent = r, true
 	if d := h.ctl; d != nil {
-		h.queueCtl(func() error { return d.controlsShow(r) }, true, 0)
+		h.queueCtl(func() error { return d.controlsShow(r) }, false, true)
 		return
 	}
 	h.send("uicrop %d %d %d %d", r.Min.X, r.Min.Y, r.Dx(), r.Dy())
 }
 
+// diffSpan narrows the pixels x0..x1-1 to those where rows a and b differ (x0 >= x1: none do).
+func diffSpan(a, b []byte, x0, x1 int) (int, int) {
+	const step = 32 // pixels compared at once
+	for x0 < x1 {
+		n := min(step, x1-x0)
+		if !bytes.Equal(a[x0*4:(x0+n)*4], b[x0*4:(x0+n)*4]) {
+			break
+		}
+		x0 += n
+	}
+	for x0 < x1 {
+		n := min(step, x1-x0)
+		if !bytes.Equal(a[(x1-n)*4:x1*4], b[(x1-n)*4:x1*4]) {
+			break
+		}
+		x1 -= n
+	}
+	return x0, x1
+}
+
 // ctlOff hides the controls' layer when the film closes (queued before the helper's quit).
 func (h *hwPlayer) ctlOff() {
 	if d := h.ctl; d != nil {
-		h.queueCtl(d.controlsOff, false, 0)
+		h.queueCtl(d.controlsOff, false, false)
 	}
 }

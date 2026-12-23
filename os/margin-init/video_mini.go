@@ -198,7 +198,7 @@ func (c *console) videoMiniDraw() {
 		}
 	}
 	v.miniPart = p.seal()
-	c.hwRows(v, 0, H, []*ovPart{v.miniPart})
+	c.hwCompose(v, []*ovPart{v.miniPart})
 }
 
 // videoMiniTouch: a finger on the card. Caller holds drawMu. True when the card took it.

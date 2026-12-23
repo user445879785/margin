@@ -28,6 +28,11 @@ func TestVideoControlsShot(t *testing.T) {
 		v.state = "paused"
 		c.videoCompose()
 		screenPNG(t, c.s, filepath.Join(out, "player-paused.png"))
+		v.state = "playing"
+		c.videoRedraw()
+		c.touchAt(c.s.fbW/2, c.s.fbH/2, true, false, false)
+		c.videoRedraw()
+		screenPNG(t, c.s, filepath.Join(out, "player-pressed.png"))
 	}
 }
 

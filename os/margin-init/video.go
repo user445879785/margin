@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -153,7 +154,13 @@ type videoPlayer struct {
 	noSound               string
 	restarts              int
 	lastSave              time.Time
-	drops                 int // frames skipped in the last stretch, to see whether it keeps up
+	press                 button // the control under the finger, lit from the touch (video_press.go)
+	nudging               bool   // taps on ±10 being added up (videoNudge)
+	nudgeTo               float64
+	nudgeBy               int
+	nudgeGen              int
+	warmed                bool // the controls were drawn ahead (videoWarm)
+	drops                 int  // frames skipped in the last stretch, to see whether it keeps up
 	shown                 int
 	keepSince             time.Time // when the current stretch of drops/shown began
 	scrub                 float64   // the timeline's finger: the time it points at (-1: none)
@@ -1664,6 +1671,7 @@ func (c *console) videoTicker(v *videoPlayer) {
 				wait = 100 * time.Millisecond
 			}
 			c.videoPreviewsAhead(v)
+			c.videoWarm(v)
 			if v.state == "playing" && time.Since(v.loadAt) > 3*time.Second {
 				c.videoMoreLoad(v) // ready before the sheet opens
 			}
@@ -1825,9 +1833,11 @@ func (c *console) videoSeek(t float64) {
 	}
 	t = max(t, 0)
 	if videoSeekHook != nil {
+		v.nudging, v.nudgeGen = false, v.nudgeGen+1
 		videoSeekHook(t)
 		return
 	}
+	v.nudging, v.nudgeGen = false, v.nudgeGen+1 // a newer place than the taps on ±10
 	v.restarts = 0
 	c.videoStart(t, v.state == "paused")
 	v.ctlUntil = time.Now().Add(ctlShowFor)
@@ -1969,9 +1979,9 @@ func (c *console) videoTap(id string) {
 	case "v:play":
 		c.videoTogglePause()
 	case "v:back":
-		c.videoSeek(v.pos - 10)
+		c.videoNudge(-10)
 	case "v:fwd":
-		c.videoSeek(v.pos + 10)
+		c.videoNudge(10)
 	case "v:cc": // the CC icon: a short list, Off and the languages (videoCCParts)
 		v.ccOpen = !v.ccOpen
 		v.qualityOpen, v.menuOpen = false, false
@@ -2071,6 +2081,9 @@ func (c *console) videoTouch(p TouchPoint) {
 				c.onFrame(&v.gest, func() { c.videoGestureFrame("scrub") })
 			}
 		}
+		if t.kind == "" {
+			c.videoPress(x, y)
+		}
 	case p.Moved && t.down:
 		t.x, t.y = x, y
 		t.noteMove(x, y)
@@ -2081,6 +2094,7 @@ func (c *console) videoTouch(p TouchPoint) {
 		dx, dy := x-t.x0, y-t.y0
 		if v.more.open && t.y0 >= H-moreSheetH && (t.kind == "more" || abs(dx) >= 12) {
 			if t.kind != "more" {
+				v.press = button{}
 				t.kind, t.moved, t.startVal = "more", true, v.more.off
 			}
 			v.more.off = c.videoMoreClamp(t.startVal - dx)
@@ -2100,6 +2114,10 @@ func (c *console) videoTouch(p TouchPoint) {
 		}
 		if !t.moved {
 			t.moved = true
+			if v.press.id != "" { // a slide, not a tap
+				v.press = button{}
+				c.videoRedraw()
+			}
 			if t.kind == "" && !pbSettingsNow().NoGestures && !v.menuOpen && !v.qualityOpen && !v.ccOpen && abs(dy) > abs(dx) {
 				if t.x0 < c.videoAreaW()/2 {
 					t.kind = "bright"
@@ -2125,6 +2143,8 @@ func (c *console) videoTouch(p TouchPoint) {
 		}
 	case p.Up && t.down:
 		t.down = false
+		pressed := v.press.id != ""
+		v.press = button{}
 		if t.kind == "side" {
 			v.gest.flush()
 			c.videoSideTouch(p, x, y)
@@ -2161,73 +2181,46 @@ func (c *console) videoTouch(p TouchPoint) {
 			c.videoGestureFrame("bar")
 			return
 		case t.moved:
+			if pressed {
+				c.videoRedraw()
+			}
 			return
 		}
-		// A tap: a control, or the controls shown/hidden. With the settings panel open, only its
-		// rows (and its pill) answer; anywhere else closes it. The quality list the same.
-		if v.menuOpen {
-			for _, b := range v.buttons {
-				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:m:") || b.id == "v:menu") {
-					c.videoTap(b.id)
-					return
-				}
-			}
+		// A tap: a control, or the controls shown/hidden. With a panel open only its own rows
+		// answer (videoHit); anywhere else closes it.
+		if b, ok := c.videoHit(x, y); ok {
+			c.videoTap(b.id)
+			return
+		}
+		switch {
+		case v.menuOpen:
 			v.menuOpen = false
 			c.videoRedraw()
 			return
-		}
-		if v.more.open {
-			for _, b := range v.buttons {
-				if (image.Point{x, y}).In(b.r) && strings.HasPrefix(b.id, "v:more") {
-					c.videoTap(b.id)
-					return
-				}
-			}
+		case v.more.open:
 			v.more.open = false
 			v.ctlUntil = time.Now().Add(ctlShowFor)
 			c.videoRedraw()
 			return
-		}
-		if v.ccOpen {
-			for _, b := range v.buttons {
-				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:c:") || b.id == "v:cc") {
-					c.videoTap(b.id)
-					return
-				}
-			}
+		case v.ccOpen:
 			v.ccOpen = false
 			c.videoRedraw()
 			return
-		}
-		if v.qualityOpen {
-			for _, b := range v.buttons {
-				if (image.Point{x, y}).In(b.r) && (strings.HasPrefix(b.id, "v:q:") || b.id == "v:quality") {
-					c.videoTap(b.id)
-					return
-				}
-			}
+		case v.qualityOpen:
 			v.qualityOpen = false
 			c.videoRedraw()
 			return
 		}
-		for _, b := range v.buttons {
-			if (image.Point{x, y}).In(b.r) {
-				c.videoTap(b.id)
+		// Two quick taps on a side: back or forward 10 seconds; each tap more while they are
+		// being added up, 10 more.
+		if side := map[bool]int{true: -10, false: 10}[x < W/3]; v.probe != nil && (x < W/3 || x > W*2/3) {
+			again := v.nudging && (v.nudgeBy < 0) == (side < 0)
+			if again || time.Since(t.lastTapAt) < 350*time.Millisecond && (x < W/3) == (t.lastTapX < W/3) {
+				t.lastTapAt = time.Time{}
+				c.videoNudge(side)
+				c.videoRedraw()
 				return
 			}
-		}
-		// Two quick taps on a side: back or forward 10 seconds.
-		if time.Since(t.lastTapAt) < 350*time.Millisecond && v.probe != nil && (x < W/3) == (t.lastTapX < W/3) && (x < W/3 || x > W*2/3) {
-			if x < W/3 {
-				c.videoSeek(v.pos - 10)
-				c.toastVideo("−10 s")
-			} else {
-				c.videoSeek(v.pos + 10)
-				c.toastVideo("+10 s")
-			}
-			t.lastTapAt = time.Time{}
-			c.videoRedraw()
-			return
 		}
 		t.lastTapAt, t.lastTapX = time.Now(), x
 		if v.state == "playing" || v.state == "seeking" || v.state == "starting" {
@@ -2253,6 +2246,8 @@ type ovPart struct {
 	live  bool // part of the loading screen, redrawn alone a few times a second
 	spin  bool // the spinner, redrawn alone at every frame
 	clock bool // the loading screen's running clock, redrawn with it
+
+	redrawn bool // its picture is drawn again in place: never taken for the one drawn before
 }
 
 func newOvPart(w, h, x, y int) *ovPart {
@@ -2283,27 +2278,52 @@ func (o *ovPart) seal() *ovPart {
 func ovRound(img *image.RGBA, r image.Rectangle, rad int, c color.RGBA) {
 	r = r.Intersect(img.Rect)
 	rad = min(rad, r.Dx()/2, r.Dy()/2)
-	for y := r.Min.Y; y < r.Max.Y; y++ {
-		for x := r.Min.X; x < r.Max.X; x++ {
-			cov := 1.0
-			cx, cy := float64(x)+0.5, float64(y)+0.5
-			ccx := math.Max(float64(r.Min.X+rad), math.Min(cx, float64(r.Max.X-rad)))
-			ccy := math.Max(float64(r.Min.Y+rad), math.Min(cy, float64(r.Max.Y-rad)))
-			if d := math.Hypot(cx-ccx, cy-ccy); d > float64(rad)-0.5 {
-				cov = math.Max(0, float64(rad)+0.5-d)
-			}
-			if cov <= 0 {
-				continue
-			}
-			a := float64(c.A) / 255 * cov
-			o := img.PixOffset(x, y)
-			p := img.Pix[o : o+4 : o+4]
-			k := 1 - a
-			p[0] = uint8(float64(c.R)*a + float64(p[0])*k)
-			p[1] = uint8(float64(c.G)*a + float64(p[1])*k)
-			p[2] = uint8(float64(c.B)*a + float64(p[2])*k)
-			p[3] = uint8(255*a + float64(p[3])*k)
+	full := float64(c.A) / 255
+	put := func(p []byte, a float64) {
+		k := 1 - a
+		p[0] = uint8(float64(c.R)*a + float64(p[0])*k)
+		p[1] = uint8(float64(c.G)*a + float64(p[1])*k)
+		p[2] = uint8(float64(c.B)*a + float64(p[2])*k)
+		p[3] = uint8(255*a + float64(p[3])*k)
+	}
+	var onClear [4]byte // the colour over nothing: most of a shape, worked out once
+	put(onClear[:], full)
+	ink := binary.LittleEndian.Uint32(onClear[:])
+	solid := func(y, x0, x1 int) {
+		if x0 >= x1 {
+			return
 		}
+		row := img.Pix[img.PixOffset(x0, y):][:4*(x1-x0)]
+		for ; len(row) >= 4; row = row[4:] {
+			if c.A == 255 || binary.LittleEndian.Uint32(row) == 0 {
+				binary.LittleEndian.PutUint32(row, ink)
+			} else {
+				put(row[:4:4], full)
+			}
+		}
+	}
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		if y >= r.Min.Y+rad && y < r.Max.Y-rad {
+			solid(y, r.Min.X, r.Max.X)
+			continue
+		}
+		cy := float64(y) + 0.5
+		dy := cy - math.Max(float64(r.Min.Y+rad), math.Min(cy, float64(r.Max.Y-rad)))
+		corner := func(x0, x1, ccx int) { // only the corners need the distance
+			for x := x0; x < x1; x++ {
+				cov := 1.0
+				if d := math.Hypot(float64(x)+0.5-float64(ccx), dy); d > float64(rad)-0.5 {
+					cov = math.Max(0, float64(rad)+0.5-d)
+				}
+				if cov > 0 {
+					o := img.PixOffset(x, y)
+					put(img.Pix[o:o+4:o+4], full*cov)
+				}
+			}
+		}
+		corner(r.Min.X, r.Min.X+rad, r.Min.X+rad)
+		solid(y, r.Min.X+rad, r.Max.X-rad)
+		corner(r.Max.X-rad, r.Max.X, r.Max.X-rad)
 	}
 }
 
@@ -2532,8 +2552,9 @@ func (c *console) videoOverlay() []*ovPart {
 			midY = sideFilmY + min(bh, (W-60)*9/16)/2
 		}
 		loadingHere := v.state == "seeking" || v.state == "starting"
+		still := v.state == "paused" || v.state == "ended" || v.state == "failed"
 		if !loadingHere && !v.menuOpen && !v.ccOpen { // nothing under the panels shows through
-			parts = append(parts, c.ovKeep("mid", fmt.Sprint(v.state == "paused" || v.state == "ended" || v.state == "failed", W, midY), func(add func(string, image.Rectangle)) *ovPart {
+			parts = append(parts, c.ovKeep(fmt.Sprint("mid", still), fmt.Sprint(W, midY), func(add func(string, image.Rectangle)) *ovPart {
 				H := 2 * midY // the buttons' rectangles below are about H/2
 				mid := newOvPart(760, 240, W/2-380, H/2-120)
 				cy := 120
@@ -2559,6 +2580,9 @@ func (c *console) videoOverlay() []*ovPart {
 		// a finger is on the line the capsules keep the playing time (the preview shows where the
 		// finger is): only the line's own thin part is drawn again each frame.
 		pos := v.pos
+		if v.nudging {
+			pos = v.nudgeTo // the taps on ±10 so far: the film goes there when they stop
+		}
 		kpos := pos // where the knob is
 		if v.scrub >= 0 {
 			kpos = v.scrub
@@ -2590,56 +2614,60 @@ func (c *console) videoOverlay() []*ovPart {
 		if k := chapterAt(v.req.chapters, pos); k >= 0 && dur > 0 && len(v.req.chapters) > 1 {
 			chName = v.req.chapters[k].Title
 		}
-		botKey := fmt.Sprint(clockText(pos), left, chName, dur > 0, W)
-		parts = append(parts, c.ovKeep("bottom", botKey, func(add func(string, image.Rectangle)) *ovPart {
-			// The times sit above the line, never on it: played (and the chapter) on the left,
-			// what's left on the right; a thick line across with a round knob.
+		// The times sit above the line, never on it, as the YouTube app: the time in a capsule, the
+		// chapter in another (tap: next chapter), "More videos" on the right; under them the line,
+		// red where played, with a red knob. The band with its buttons is one part and the capsules
+		// that change every second another: a second of the clock draws two small shapes.
+		const ph = 72
+		py := tr.Min.Y - 34 - ph
+		capsuleW := func(label string, fc font.Face) int { return ui.TextWidth(fc, visual(label)) + 56 }
+		capsule := func(img *image.RGBA, x, y int, label string, fc font.Face) image.Rectangle {
+			r := image.Rect(x, y, x+capsuleW(label, fc), y+ph)
+			ovRound(img, r, ph/2, ovGlass)
+			m := fc.Metrics()
+			ovText(img, fc, x+28, y+ph/2-(m.Ascent+m.Descent).Ceil()/2+m.Ascent.Ceil(), label, false)
+			return r
+		}
+		type cap struct {
+			id, label string
+			x         int
+		}
+		var caps []cap
+		rightEdge := tr.Max.X
+		if t := v.req.item.Type; t == "youtube" || t == "movie" || t == "series" {
+			label := "More videos"
+			if t != "youtube" {
+				label = "More like this"
+			}
+			x := rightEdge - capsuleW(label, f.headline)
+			caps = append(caps, cap{"v:more", label, x})
+			rightEdge = x - 20
+			if !v.side.open && t == "youtube" { // Comments: the panel beside the film
+				x = rightEdge - capsuleW("Comments", f.headline)
+				caps = append(caps, cap{"v:comments", "Comments", x})
+				rightEdge = x - 20
+			}
+		}
+		parts = append(parts, c.ovKeep("bottom", fmt.Sprint(caps, W), func(add func(string, image.Rectangle)) *ovPart {
 			bot := newOvPart(W, ovBotH, 0, H-ovBotH)
 			ovFade(bot.img, false)
-			// Above the line, as the YouTube app: the time in a capsule, the chapter in another
-			// (tap: next chapter), "More videos" on the right; under them the line, red where
-			// played, with a red knob.
-			const ph = 72
-			py := tr.Min.Y - 34 - ph
-			capsule := func(x int, label string, fc font.Face) image.Rectangle {
-				w := ui.TextWidth(fc, visual(label)) + 56
-				r := image.Rect(x, py, x+w, py+ph)
-				ovRound(bot.img, r, ph/2, ovGlass)
-				m := fc.Metrics()
-				ovText(bot.img, fc, x+28, py+ph/2-(m.Ascent+m.Descent).Ceil()/2+m.Ascent.Ceil(), label, false)
-				return r
-			}
-			now := clockText(pos)
-			if dur > 0 {
-				now += " / " + clockText(dur)
-			} else {
-				now = left
-			}
-			tp := capsule(tr.Min.X, now, f.headline)
-			rightEdge := tr.Max.X
-			if t := v.req.item.Type; t == "youtube" || t == "movie" || t == "series" {
-				label := "More videos"
-				if t != "youtube" {
-					label = "More like this"
-				}
-				w := ui.TextWidth(f.headline, label) + 56
-				mr := capsule(tr.Max.X-w, label, f.headline)
-				add("v:more", mr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
-				rightEdge = mr.Min.X - 20
-				if !v.side.open && t == "youtube" { // Comments: the panel beside the film
-					label = "Comments"
-					w = ui.TextWidth(f.headline, label) + 56
-					cr := capsule(rightEdge-w, label, f.headline)
-					add("v:comments", cr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
-					rightEdge = cr.Min.X - 20
-				}
-			}
-			if chName != "" {
-				label := clip(f.callout, chName, rightEdge-tp.Max.X-20-100) + "  ›"
-				cr := capsule(tp.Max.X+16, label, f.callout)
-				add("v:nextch", cr.Add(image.Pt(0, H-ovBotH)).Inset(-8))
+			for _, k := range caps {
+				add(k.id, capsule(bot.img, k.x, py, k.label, f.headline).Add(image.Pt(0, H-ovBotH)).Inset(-8))
 			}
 			return bot.seal()
+		}))
+		now := left
+		if dur > 0 {
+			now = clockText(pos) + " / " + clockText(dur)
+		}
+		parts = append(parts, c.ovKeep("times", fmt.Sprint(now, chName, rightEdge, W), func(add func(string, image.Rectangle)) *ovPart {
+			p := newOvPart(max(rightEdge-tr.Min.X, capsuleW(now, f.headline)), ph, tr.Min.X, H-ovBotH+py)
+			tp := capsule(p.img, 0, 0, now, f.headline)
+			if chName != "" {
+				label := clip(f.callout, chName, rightEdge-tr.Min.X-tp.Max.X-20-100) + "  ›"
+				add("v:nextch", capsule(p.img, tp.Max.X+16, 0, label, f.callout).Add(image.Pt(p.x, p.y)).Inset(-8))
+			}
+			return p.seal()
 		}))
 		parts = append(parts, c.ovKeep("track", fmt.Sprint(have, kx, len(v.req.chapters), dur > 0, W), func(func(string, image.Rectangle)) *ovPart {
 			return c.videoTrackPart(tr.Add(image.Pt(0, H-ovBotH)), have, kx-tr.Min.X, dur)
@@ -2702,6 +2730,9 @@ func (c *console) videoOverlay() []*ovPart {
 	parts = append(parts, c.videoMoreParts()...)
 	parts = append(parts, c.videoSideParts()...)
 	parts = append(parts, c.videoGestureParts()...)
+	if p := c.videoPressPart(); p != nil {
+		parts = append(parts, p)
+	}
 	return parts
 }
 
@@ -2815,6 +2846,9 @@ func (c *console) videoOverlayKey() string {
 		return ""
 	}
 	pos := v.pos
+	if v.nudging {
+		pos = v.nudgeTo
+	}
 	if v.scrub >= 0 {
 		pos = v.scrub
 	}
@@ -2825,7 +2859,7 @@ func (c *console) videoOverlayKey() string {
 	return fmt.Sprintf("%s|%v|%v|%v|%s|%d|%s|%d|%.0f|%v|%s|%s|%s|%s|%s|%s|%v|%dx%d|%v|%s",
 		v.state, v.controls, v.light, v.speed, v.subLang, len(v.subLangs), v.req.title, int(pos),
 		v.scrub, v.scrub >= 0, v.noSound, v.subMsg, v.msg, hud, cueAt(v.cues, subDelayed(v.pos)), subStyleNow().key(),
-		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey() + c.videoMoreKey() + c.videoStatusKey() + c.sideKey()
+		pbSettingsNow().Flip, c.s.fbW, c.s.fbH, v.qualityOpen, c.videoQualityLabel()) + fmt.Sprint(v.ccOpen) + c.videoGestureKey() + c.videoMoreKey() + c.videoStatusKey() + c.sideKey() + v.press.id
 }
 
 // videoRecompose puts landscape rows y0..y1-1 together again (the frame, black around it, and
@@ -2845,7 +2879,7 @@ func (c *console) videoRecompose(y0, y1 int, parts []*ovPart) {
 func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 	v := c.vid
 	if v.hw != nil { // the film is on the chip's layer: the overlay goes to the layer above it
-		c.hwRows(v, y0, y1, parts)
+		c.hwCompose(v, parts)
 		return false
 	}
 	s := c.s
@@ -2901,38 +2935,41 @@ func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 			}
 		}
 	}
-	rowBuf := make([]uint32, W)
-	for y := y0; y < y1; y++ {
-		fy := y - oy
-		if !flip { // straight into the screen's row, no copy in between (every frame: keep it lean)
-			row := dst[y*ds : y*ds+W]
-			switch {
-			case src == nil || fy < 0 || fy >= dh:
-				clear(row)
-			case scale == 2 && fy%2 == 1 && y > y0: // a doubled picture: the same as the row above
-				clear(row[:ox])
-				copy(row[ox:ox+dw], dst[(y-1)*ds+ox:(y-1)*ds+ox+dw])
-				clear(row[ox+dw:])
-			default:
-				clear(row[:ox])
-				put(row[ox:ox+dw], srcRow(fy))
-				clear(row[ox+dw:])
+	band := func(y0, y1 int) {
+		rowBuf := make([]uint32, W)
+		for y := y0; y < y1; y++ {
+			fy := y - oy
+			if !flip { // straight into the screen's row, no copy in between (every frame: keep it lean)
+				row := dst[y*ds : y*ds+W]
+				switch {
+				case src == nil || fy < 0 || fy >= dh:
+					clear(row)
+				case scale == 2 && fy%2 == 1 && y > y0: // a doubled picture: the same as the row above
+					clear(row[:ox])
+					copy(row[ox:ox+dw], dst[(y-1)*ds+ox:(y-1)*ds+ox+dw])
+					clear(row[ox+dw:])
+				default:
+					clear(row[:ox])
+					put(row[ox:ox+dw], srcRow(fy))
+					clear(row[ox+dw:])
+				}
+				continue
 			}
-			continue
+			clear(rowBuf)
+			if src != nil && fy >= 0 && fy < dh {
+				put(rowBuf[ox:ox+dw], srcRow(fy))
+			}
+			row := dst[(H-1-y)*ds : (H-1-y)*ds+W]
+			for i, px := range rowBuf {
+				row[W-1-i] = px
+			}
 		}
-		clear(rowBuf)
-		if src != nil && fy >= 0 && fy < dh {
-			put(rowBuf[ox:ox+dw], srcRow(fy))
-		}
-		row := dst[(H-1-y)*ds : (H-1-y)*ds+W]
-		for i, px := range rowBuf {
-			row[W-1-i] = px
+		// The overlay.
+		for _, p := range parts {
+			blendPartRows(s, p, flip, y0, y1)
 		}
 	}
-	// The overlay.
-	for _, p := range parts {
-		blendPartRows(s, p, flip, y0, y1)
-	}
+	inBands(y0, y1, band)
 	if !xrgb && v.frame != nil { // another pixel format: slow but right (tests use the tablet's)
 		c.videoSlowFrame(flip)
 	}
@@ -2942,6 +2979,27 @@ func (c *console) videoRecomposeRows(y0, y1 int, parts []*ovPart) bool {
 		s.markRows(y0, y1-1)
 	}
 	return true
+}
+
+// inBands runs f over rows y0..y1-1 cut into a piece per processor (a whole picture; a strip is
+// done here): with the controls up a frame took longer than the film allows, and the touches
+// waited for it. f must keep to its rows.
+func inBands(y0, y1 int, f func(y0, y1 int)) {
+	n := min(runtime.NumCPU(), 4, (y1-y0)/150)
+	if n < 2 {
+		f(y0, y1)
+		return
+	}
+	var wg sync.WaitGroup
+	for i := 1; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f(y0+(y1-y0)*i/n, y0+(y1-y0)*(i+1)/n)
+		}()
+	}
+	f(y0, y0+(y1-y0)/n)
+	wg.Wait()
 }
 
 // videoLoadingFrame redraws the loading screen's live parts alone: the spinner at every step,
