@@ -30,12 +30,31 @@ func (c *console) videoQualityLabel() string {
 	return v.req.cur.quality()
 }
 
-// videoQualityChoices: the sources to choose from (the one playing included), best first.
+// choicesKey is what videoQualityChoices was made from.
+type choicesKey struct {
+	first, last, cur *addonStream
+	n                int
+}
+
+// videoQualityChoices: the sources to choose from (the one playing included), best first. Every
+// frame asks (videoOverlayKey), so the list is kept: a film has hundreds of sources, and putting
+// them in order at each step of the volume or the timeline froze the player (2026-12-23).
+// Caller holds drawMu.
 func (c *console) videoQualityChoices() []*addonStream {
 	v := c.vid
-	if v == nil {
+	if v == nil || len(v.req.streams) == 0 {
 		return nil
 	}
+	n := len(v.req.streams)
+	k := choicesKey{v.req.streams[0], v.req.streams[n-1], v.req.cur, n}
+	if v.choicesOf != k {
+		v.choicesOf, v.choices = k, c.videoSortChoices()
+	}
+	return v.choices
+}
+
+func (c *console) videoSortChoices() []*addonStream {
+	v := c.vid
 	var out []*addonStream
 	seen := map[string]bool{}
 	for _, s := range v.req.streams {

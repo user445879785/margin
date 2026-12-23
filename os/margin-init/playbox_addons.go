@@ -250,7 +250,54 @@ type addonStream struct {
 	FileIdx  *int     `json:"fileIdx,omitempty"`
 	Sources  []string `json:"sources,omitempty"`
 	Addon    string   `json:"-"` // which add-on sent it
+
+	facts *streamFacts // what its text says (read once: readFacts)
 }
+
+// streamFacts is what a source's name and title say of it.
+type streamFacts struct {
+	name, title, desc       string // the text it was read from
+	quality, codec, dynamic string
+	size                    string
+	sizeMB                  float64
+	seeders                 int
+	heavy                   bool
+}
+
+var streamFactsMu sync.Mutex
+
+// readFacts reads the source's text once and keeps what it says. Sorting read it again, with
+// regular expressions, at every comparison: the page of a film with hundreds of sources took 3
+// seconds to draw on the tablet, with everything waiting (2026-12-23).
+func (s *addonStream) readFacts() *streamFacts {
+	streamFactsMu.Lock()
+	defer streamFactsMu.Unlock()
+	if f := s.facts; f != nil && f.name == s.Name && f.title == s.Title && f.desc == s.Desc {
+		return f
+	}
+	f := &streamFacts{name: s.Name, title: s.Title, desc: s.Desc, quality: s.readQuality(), codec: s.readCodec(),
+		dynamic: s.readDynamicRange(), size: s.readFileSize(), sizeMB: s.readSizeMB(), seeders: s.readSeeders()}
+	t := strings.ToLower(s.text())
+	tenBit := strings.Contains(t, "10bit") || strings.Contains(t, "10-bit") || strings.Contains(t, "10 bit") || strings.Contains(t, "hi10")
+	f.heavy = f.quality == "4K" || f.codec == "HEVC" || f.codec == "AV1" || tenBit
+	s.facts = f
+	return f
+}
+
+func (s *addonStream) quality() string      { return s.readFacts().quality }
+func (s *addonStream) codec() string        { return s.readFacts().codec }
+func (s *addonStream) dynamicRange() string { return s.readFacts().dynamic }
+func (s *addonStream) fileSize() string     { return s.readFacts().size }
+
+// sizeMB is the size the source says, in MB (0 = unknown).
+func (s *addonStream) sizeMB() float64 { return s.readFacts().sizeMB }
+
+// seeders is how many the source says it has (-1 = unknown).
+func (s *addonStream) seeders() int { return s.readFacts().seeders }
+
+// heavy: too much for the tablet: 4K, HEVC, AV1 or 10-bit pictures (neither the video chip nor
+// the processor decodes them in time).
+func (s *addonStream) heavy() bool { return s.readFacts().heavy }
 
 type addonSubtitle struct {
 	ID   string `json:"id,omitempty"`
@@ -394,7 +441,7 @@ func (s *addonStream) magnet() string {
 
 func (s *addonStream) text() string { return s.Name + " " + s.title() }
 
-func (s *addonStream) quality() string {
+func (s *addonStream) readQuality() string {
 	t := strings.ToLower(s.text())
 	switch {
 	case strings.Contains(t, "2160p") || strings.Contains(t, "4k"):
@@ -413,7 +460,7 @@ func (s *addonStream) qualityRank() int {
 	return map[string]int{"4K": 4, "1080p": 3, "720p": 2, "480p": 1}[s.quality()]
 }
 
-func (s *addonStream) codec() string {
+func (s *addonStream) readCodec() string {
 	t := strings.ToLower(s.text())
 	switch {
 	case strings.Contains(t, "av1"):
@@ -426,7 +473,7 @@ func (s *addonStream) codec() string {
 	return ""
 }
 
-func (s *addonStream) dynamicRange() string {
+func (s *addonStream) readDynamicRange() string {
 	t := " " + strings.ToLower(s.text()) + " "
 	switch {
 	case strings.Contains(t, "dolby vision") || strings.Contains(t, " dv ") || strings.Contains(t, ".dv."):
@@ -441,15 +488,14 @@ func (s *addonStream) dynamicRange() string {
 
 var reSize = regexp.MustCompile(`(?i)(\d+(?:\.\d+)?)\s*(GB|MB)`)
 
-func (s *addonStream) fileSize() string {
+func (s *addonStream) readFileSize() string {
 	if m := reSize.FindStringSubmatch(s.text()); m != nil {
 		return m[1] + " " + strings.ToUpper(m[2])
 	}
 	return ""
 }
 
-// sizeMB is the size the source says, in MB (0 = unknown).
-func (s *addonStream) sizeMB() float64 {
+func (s *addonStream) readSizeMB() float64 {
 	m := reSize.FindStringSubmatch(s.text())
 	if m == nil {
 		return 0
@@ -468,7 +514,7 @@ var reSeeders = []*regexp.Regexp{
 	regexp.MustCompile(`(?i)\b(?:seeders?|seeds?)\s*[:=]?\s*([0-9][0-9,.]*\s*[kKmM]?)\b`),
 }
 
-func (s *addonStream) seeders() int {
+func (s *addonStream) readSeeders() int {
 	for _, t := range []string{s.title(), s.Name} {
 		for _, re := range reSeeders {
 			m := re.FindStringSubmatch(t)
@@ -504,14 +550,6 @@ func (s *addonStream) summary() string {
 		}
 	}
 	return strings.Join(parts, " · ")
-}
-
-// heavy: too much for the tablet: 4K, HEVC, AV1 or 10-bit pictures (neither the video chip nor
-// the processor decodes them in time).
-func (s *addonStream) heavy() bool {
-	t := strings.ToLower(s.text())
-	tenBit := strings.Contains(t, "10bit") || strings.Contains(t, "10-bit") || strings.Contains(t, "10 bit") || strings.Contains(t, "hi10")
-	return s.quality() == "4K" || s.codec() == "HEVC" || s.codec() == "AV1" || tenBit
 }
 
 // chipReady: films can play on the video chip (hwvideo.go): it's on in Playbox's settings and

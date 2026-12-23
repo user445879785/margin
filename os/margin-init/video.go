@@ -174,8 +174,10 @@ type videoPlayer struct {
 	scrub                 float64   // the timeline's finger: the time it points at (-1: none)
 	touch                 videoTouch
 	ticker                bool
-	pauseNext             bool      // show the next frame, then pause (a seek while paused)
-	hw                    *hwPlayer // the film is on the video chip (hwvideo.go)
+	pauseNext             bool           // show the next frame, then pause (a seek while paused)
+	hw                    *hwPlayer      // the film is on the video chip (hwvideo.go)
+	choices               []*addonStream // videoQualityChoices, kept while choicesOf is the same
+	choicesOf             choicesKey
 	hwTries               int       // times in a row it was opened again on the chip (hwLost)
 	hwLostAt              time.Time // the last of them
 	wantBT                string    // earbuds picked in ⚙ > Sound, still connecting: the film goes to them (soundArrived)

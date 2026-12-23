@@ -1675,6 +1675,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       (videoPress), and taps on ±10 (or a side) add up and seek once, 350 ms after the last
       (videoNudge; each tap restarted the stream). Tests: video_press_test.go,
       player_speed_test.go. **Not verified on the tablet.**
+- [x] **Films with many sources: the player and the film's page no longer freeze (2026-12-23, video_quality.go,
+      playbox_addons.go; user: "the player in Playbox is ..., use the one from YouTube", "stuck at raising
+      volume", "the slider lags and everything lags").** Films and YouTube share one player, but
+      videoOverlayKey asks for the quality label at every frame, and for a film that put all its sources
+      in order again, reading each one's text with regular expressions at every comparison: 174 ms a
+      frame on the PC with 600 sources (YouTube has none, and the speed tests only played YouTube). The
+      list is kept now (choicesKey) and a source's text is read once (readFacts): 1.2 ms. The same sort
+      ran three times per drawing of a film's page (init.log: "slow page: mode 8 drawn in 3.1s"): 378 ->
+      20 ms on the PC. Lesson: measure the player with a film that has hundreds of sources too. Tests:
+      film_player_speed_test.go, film_page_speed_test.go. **Not verified on the tablet.**
 - [x] **YouTube no longer stops after 10 minutes, ⚙ rows open lists, place kept, rows slide (2026-12-23,
       playbox_torrent.go, hwremux.go, hwvideo.go, video_choices.go; user: "it keeps crashing after 10 min,
       said switching to processor, laggy; can't switch speaker/Bluetooth there; every setting should list
