@@ -17,8 +17,8 @@ import (
 
 func wifiAddr() string {
 	ifc, err := net.InterfaceByName("wlan0")
-	if err != nil {
-		return ""
+	if err != nil || ifc.Flags&net.FlagUp == 0 {
+		return "" // a link that is down keeps its address
 	}
 	addrs, _ := ifc.Addrs()
 	for _, a := range addrs {

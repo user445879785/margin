@@ -254,7 +254,7 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
 - [x] **Internet over USB**: `margin net` (no adb reverse on 4.2: reverse tunnel, see tunnel.go).
 - [x] **Autostart**: `margin takeover auto on` → every boot goes into Margin, with the
       crash-loop fallback. Needed `install-hook` (the old one-shot hook ignored autostart).
-- [x] **Wi-Fi**: `wifi scan|connect|status|off|forget|debug` (see Recon findings for why it uses
+- [x] **Wi-Fi**: `wifi scan|connect|on|off|status|forget|debug` (see Recon findings for why it uses
       Condor's wpa_supplicant). Rejoins at boot; give it ~30-40 s after boot. Proxy retries once.
 - [x] **SSH over Wi-Fi**: `margin ssh setup` (openssh, PC's ed25519 key, sshd), sshd at boot.
       Don't run `setup-alpine` (it's for real installs).
@@ -1685,6 +1685,13 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       ran three times per drawing of a film's page (init.log: "slow page: mode 8 drawn in 3.1s"): 378 ->
       20 ms on the PC. Lesson: measure the player with a film that has hundreds of sources too. Tests:
       film_player_speed_test.go, film_page_speed_test.go. **Not verified on the tablet.**
+- [x] **Settings > Wi-Fi: off stays off, on turns it on again (2026-12-23, wifi.go, wifiui.go, bar.go; user:
+      "wifi on and off in settings don't work")**: a link that is down keeps its IPv4 address, so the
+      switch jumped back to on and every later tap ran `wifi off` again. Now `wifi off` flushes the
+      address and first stops a scan or join still running (it raised wlan0 again), wifiAddr wants
+      the link up, and the switch has its own state (`wifiUI.off`; no scans or list while off). New
+      `wifi on` = the saved network again, and the pane says why if it fails. Off isn't kept over a
+      restart. TestWifiSwitchOffThenOn. Not yet tried on the tablet.
 - [x] **YouTube no longer stops after 10 minutes, ⚙ rows open lists, place kept, rows slide (2026-12-23,
       playbox_torrent.go, hwremux.go, hwvideo.go, video_choices.go; user: "it keeps crashing after 10 min,
       said switching to processor, laggy; can't switch speaker/Bluetooth there; every setting should list

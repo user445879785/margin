@@ -34,6 +34,8 @@ type wifiUI struct {
 	pass     string
 	joining  string // the network being joined now
 	stopping bool   // "wifi off" running
+	off      bool   // turned off with the switch: nothing scans or joins until it's back on
+	turn     int    // counts joins, ons and offs: one that was overtaken changes nothing when it ends
 	msg      string // how the last join went, if it didn't
 }
 
@@ -86,7 +88,7 @@ func wifiLastLine(out []byte) string {
 // drawMu.
 func (c *console) wifiScan(force bool) {
 	w := &c.wifi
-	if w.scanning || w.joining != "" || (!force && time.Since(w.scanned) < 30*time.Second) {
+	if w.off || w.scanning || w.joining != "" || c.wifiBusy || (!force && time.Since(w.scanned) < 30*time.Second) {
 		return
 	}
 	w.scanning = true
@@ -94,7 +96,11 @@ func (c *console) wifiScan(force bool) {
 		out, err := wifiCmd("scan", "-m")
 		drawMu.Lock()
 		defer drawMu.Unlock()
-		w.scanning, w.scanned = false, time.Now()
+		w.scanning = false
+		if w.off {
+			return // ended by the switch
+		}
+		w.scanned = time.Now()
 		if err != nil {
 			w.scanErr = wifiLastLine(out)
 			if w.scanErr == "" {
@@ -117,7 +123,9 @@ func (c *console) wifiJoin(ssid, pass string) {
 	}
 	w.joining, w.join, w.typing, w.pass, w.msg = ssid, "", false, "", ""
 	c.skb.visible = false
-	c.wifiBusy = true
+	c.wifiBusy, w.off = true, false
+	w.turn++
+	turn := w.turn
 	go func() {
 		args := []string{"connect", ssid}
 		if pass != "" {
@@ -126,6 +134,9 @@ func (c *console) wifiJoin(ssid, pass string) {
 		out, err := wifiCmd(args...)
 		drawMu.Lock()
 		defer drawMu.Unlock()
+		if w.turn != turn {
+			return // turned off meanwhile
+		}
 		w.joining, c.wifiBusy = "", false
 		if err != nil {
 			w.msg = wifiLastLine(out)
@@ -141,18 +152,55 @@ func (c *console) wifiJoin(ssid, pass string) {
 	}()
 }
 
+// wifiOn turns Wi-Fi on and joins the saved network in the background. Caller holds drawMu.
+func (c *console) wifiOn() {
+	w := &c.wifi
+	if c.wifiBusy || w.stopping {
+		return
+	}
+	w.off, w.msg = false, ""
+	ssid := savedSSID()
+	if ssid == "" {
+		c.wifiScan(true) // nothing to rejoin: show what's around
+		return
+	}
+	c.wifiBusy = true
+	w.turn++
+	turn := w.turn
+	go func() {
+		out, err := wifiCmd("on")
+		log.Printf("wifi on: %v: %s", err, wifiLastLine(out))
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		if w.turn != turn {
+			return // turned off meanwhile
+		}
+		c.wifiBusy = false
+		if err != nil {
+			if w.msg = wifiLastLine(out); w.msg == "" {
+				w.msg = "Couldn't join “" + ssid + "”."
+			}
+		}
+		c.drawBar()
+		c.wifiRedraw()
+	}()
+}
+
 // wifiOff turns Wi-Fi off in the background. Caller holds drawMu.
 func (c *console) wifiOff() {
 	w := &c.wifi
-	w.stopping, w.joining, w.msg = true, "", ""
+	w.stopping, w.off, w.joining, w.msg = true, true, "", ""
+	w.join, w.typing, w.pass, c.skb.visible = "", false, "", false
+	w.turn++
 	c.wifiRedraw()
 	go func() {
 		out, err := wifiCmd("off")
-		if err != nil {
-			log.Printf("wifi off: %v: %s", err, wifiLastLine(out))
-		}
+		log.Printf("wifi off: %v: %s", err, wifiLastLine(out))
 		drawMu.Lock()
 		defer drawMu.Unlock()
+		if err != nil {
+			w.off, w.msg = false, wifiLastLine(out)
+		}
 		w.stopping, c.wifiBusy = false, false
 		c.drawBar()
 		c.wifiRedraw()
@@ -172,16 +220,13 @@ func (c *console) wifiTap(id string) bool {
 	case id == "wifi:switch":
 		switch {
 		case w.stopping:
-		case wifiAddr() != "" || w.joining != "" || c.wifiBusy:
+		case !w.off:
 			// on, or still connecting: off at once ("wifi off" kills the supplicant and DHCP,
 			// which ends a join or reconnect still waiting; before, taps did nothing until it
 			// gave up, 2026-12-11 "I can't disable wifi")
 			c.wifiOff()
-		case savedSSID() != "":
-			c.wifiBusy = true
-			go c.reconnectWifi()
 		default:
-			c.wifiScan(true)
+			c.wifiOn()
 		}
 	case id == "wifi:scan":
 		c.wifiScan(true)
@@ -195,8 +240,7 @@ func (c *console) wifiTap(id string) bool {
 		case n.ssid == savedSSID() && wifiAddr() != "":
 			c.toastMsg("Connected to " + n.ssid)
 		case n.ssid == savedSSID():
-			c.wifiBusy = true
-			go c.reconnectWifi() // its password is saved
+			c.wifiOn() // its password is saved
 		case n.lock:
 			w.join, w.typing, w.pass, w.msg, c.fieldBack = n.ssid, true, "", "", 0
 			c.skb.visible = true
@@ -305,18 +349,24 @@ func (c *console) wifiPane(p *page, x, y, pw int) int {
 	}
 
 	ssid, ip := savedSSID(), wifiAddr()
-	on := (ip != "" || c.wifiBusy || w.joining != "") && !w.stopping
 	rows := groupRows(img, x, y, pw, 1, rh)
 	apText(img, f.body, rows[0].Min.X+30, rows[0].Min.Y+56, apLabel, "Wi-Fi")
-	iosSwitch(img, rows[0].Max.X-24, (rows[0].Min.Y+rows[0].Max.Y)/2, on, apDark)
+	iosSwitch(img, rows[0].Max.X-24, (rows[0].Min.Y+rows[0].Max.Y)/2, !w.off, apDark)
 	btn("wifi:switch", rows[0])
 	y += rh + 20
+	if w.off { // as on an iPad: no networks while it's off
+		switch {
+		case w.stopping:
+			footer("Turning off…")
+		default:
+			footer("Wi-Fi is off. Turn it on to join a network. It also comes back on when Margin restarts.")
+		}
+		return y
+	}
 
 	// The network it's on (or joining, or saved).
 	cur, state := ssid, "Not Connected"
 	switch {
-	case w.stopping:
-		state = "Turning Off…"
 	case w.joining != "":
 		cur, state = w.joining, "Joining…"
 	case c.wifiBusy && ip == "":

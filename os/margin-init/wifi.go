@@ -14,7 +14,8 @@ const wifiScript = `#!/bin/sh
 # wifi: Wi-Fi for Margin (Broadcom bcmdhd on the Condor TRA-901G)
 #   wifi scan                     list networks
 #   wifi connect SSID [password]  join (saved: reconnects at every boot)
-#   wifi status | off | forget | debug
+#   wifi on | off                 rejoin the saved network | turn Wi-Fi off
+#   wifi status | forget | debug
 CONF=/etc/margin/wpa.conf
 RUNCONF=/etc/condor/wpa-android.conf # where it was when Wi-Fi was verified: the supplicant (uid 1010) reads it there
 OLDCONF=/etc/condor/wpa.conf # before Margin was renamed: carried over, kept
@@ -62,12 +63,17 @@ firmware() {
 
 up() {
 	firmware || return 1
-	ip link set $IF up 2>/dev/null || { sleep 2; ip link set $IF up; } || {
-		echo "can't bring $IF up (wifi debug shows why)"; return 1; }
+	# after "off" the chip loads its firmware again, which can fail at first
+	for n in 1 2 3; do
+		ip link set $IF up 2>>$LOG && return 0
+		sleep 2
+	done
+	echo "can't bring $IF up (wifi debug shows why)"; return 1
 }
 
 join() {
 	pkill wpa_supplicant 2>/dev/null; pkill -f "udhcpc -i $IF" 2>/dev/null; sleep 1
+	ip addr flush dev $IF 2>/dev/null # the last network's address isn't this one's
 	# The supplicant runs as the wifi user: give it its config and socket directory.
 	rm -rf $SOCK; mkdir -p $SOCK
 	chown $WIFI_UID:$WIFI_UID $SOCK; chmod 770 $SOCK
@@ -132,6 +138,10 @@ boot)  # run by margin-init at startup: reconnect to the saved network, quietly
 	command -v wpa_cli >/dev/null 2>&1 || exit 0
 	{ up && join; } >>$LOG 2>&1
 	;;
+on)    # Settings' switch: the saved network again; the last line says why it didn't work
+	[ -f $CONF ] || { echo "no saved network"; exit 1; }
+	need; up && join
+	;;
 status)
 	if pgrep wpa_supplicant >/dev/null; then
 		cli status 2>/dev/null | grep -e '^ssid=' -e '^wpa_state=' -e '^ip_address='
@@ -142,7 +152,12 @@ status)
 	echo "address: ${a:-none yet (still connecting? see /var/log/wifi.log)}"
 	;;
 off)
-	pkill wpa_supplicant; pkill -f "udhcpc -i $IF"; ip link set $IF down; echo "wifi off"
+	# first whatever is still joining or scanning: it would bring the interface up again
+	pkill -f "bin/wifi (boot|on|connect|scan)"
+	pkill wpa_supplicant; pkill -f "udhcpc -i $IF"
+	ip addr flush dev $IF # a link that is down keeps its address: Margin took it for connected
+	ip link set $IF down || { echo "couldn't turn $IF off"; exit 1; }
+	echo "wifi off"
 	;;
 forget)
 	rm -f $CONF $OLDCONF; echo "saved network removed"
@@ -156,7 +171,7 @@ debug)
 	echo "== kernel"; dmesg | grep -i -e dhd -e wl_ -e wlan -e sdio | tail -n 25
 	;;
 *)
-	echo "usage: wifi scan | connect SSID [password] | status | off | forget | debug"
+	echo "usage: wifi scan | connect SSID [password] | on | off | status | forget | debug"
 	;;
 esac
 `

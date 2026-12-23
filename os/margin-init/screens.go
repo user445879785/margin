@@ -277,10 +277,7 @@ func (c *console) tapID(id string) {
 		fmt.Sscanf(id, "off%d", &c.cfg.ScreenOff)
 		c.cfg.save()
 	case "wifi":
-		if !c.wifiBusy {
-			c.wifiBusy = true
-			go c.reconnectWifi()
-		}
+		c.wifiOn()
 	case "restart", "poweroff", "android":
 		if c.confirm != id {
 			c.confirm = id // first tap: ask for a second one
@@ -301,19 +298,6 @@ func (c *console) tapID(id string) {
 		}
 	}
 	c.showPage()
-}
-
-func (c *console) reconnectWifi() {
-	err := runInAlpine("/usr/local/bin/wifi", "boot")
-	log.Printf("wifi reconnect from settings: %v", err)
-	drawMu.Lock()
-	c.wifiBusy = false
-	if c.mode == modeSettings {
-		c.showPage()
-	}
-	c.drawBar()
-	c.s.Flush()
-	drawMu.Unlock()
 }
 
 // powerAction restarts, powers off, or goes back to Android. Android's init does the clean

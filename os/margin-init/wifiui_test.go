@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -139,5 +141,105 @@ func TestWifiSwitchOffWhileConnecting(t *testing.T) {
 	drawMu.Lock()
 	if c.wifi.stopping || c.wifiBusy {
 		t.Fatal("still busy after turning off")
+	}
+}
+
+// Off stays off and the next tap turns it on again. A link that is down kept its address, so
+// the switch jumped back to on and every tap ran "wifi off" (2026-12-23).
+func TestWifiSwitchOffThenOn(t *testing.T) {
+	c := testConsole(t)
+	drawMu.Lock()
+	defer drawMu.Unlock()
+	oldRoot := alpineRoot
+	alpineRoot = t.TempDir()
+	defer func() { alpineRoot = oldRoot }()
+	conf := alpineRoot + "/etc/margin/wpa.conf"
+	os.MkdirAll(filepath.Dir(conf), 0o755)
+	os.WriteFile(conf, []byte("network={\n\tssid=\"Home Net\"\n}\n"), 0o600)
+	calls := make(chan string, 20)
+	release := []chan error{make(chan error), make(chan error)} // one for each "wifi on"
+	ons := make(chan int, 2)
+	ons <- 0
+	ons <- 1
+	old, oldScan := wifiCmd, wifiAutoScan
+	wifiAutoScan = true
+	wifiCmd = func(args ...string) ([]byte, error) {
+		calls <- args[0]
+		if args[0] == "on" {
+			err := <-release[<-ons]
+			return []byte("joining...\nno address from DHCP\n"), err
+		}
+		return []byte(fakeScan), nil
+	}
+	defer func() { wifiCmd, wifiAutoScan = old, oldScan }()
+	next := func(want string) {
+		t.Helper()
+		drawMu.Unlock()
+		defer drawMu.Lock()
+		select {
+		case got := <-calls:
+			if got != want {
+				t.Fatalf("ran wifi %s, want %s", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("wifi %s never ran", want)
+		}
+	}
+	settle := func(done func() bool) {
+		t.Helper()
+		for end := time.Now().Add(3 * time.Second); !done(); {
+			if time.Now().After(end) {
+				t.Fatalf("timed out: %+v", c.wifi)
+			}
+			drawMu.Unlock()
+			time.Sleep(10 * time.Millisecond)
+			drawMu.Lock()
+		}
+	}
+	c.wifi.scanned = time.Now() // the pane needn't scan as it opens
+	c.setMode(modeSettings)
+	c.setPane = "wifi"
+	c.showPage()
+
+	tapButton(t, c, "wifi:switch")
+	next("off")
+	settle(func() bool { return !c.wifi.stopping })
+	c.wifi.scanned = time.Time{}
+	c.showPage() // must not scan: a scan brings the interface up again
+	c.wifiScan(true)
+	if !c.wifi.off || c.wifi.scanning {
+		t.Fatalf("not off: %+v", c.wifi)
+	}
+	for _, b := range c.page.buttons {
+		if strings.HasPrefix(b.id, "wifi:net:") || b.id == "wifi:scan" {
+			t.Fatalf("%s offered while Wi-Fi is off", b.id)
+		}
+	}
+	shot(t, c, "settings-wifi-off")
+
+	tapButton(t, c, "wifi:switch")
+	next("on")
+	if c.wifi.off || !c.wifiBusy {
+		t.Fatalf("not turning on: %+v", c.wifi)
+	}
+	// Off and on again while the first "on" is still waiting: its end changes nothing.
+	tapButton(t, c, "wifi:switch")
+	next("off")
+	settle(func() bool { return !c.wifi.stopping })
+	tapButton(t, c, "wifi:switch")
+	next("on")
+	drawMu.Unlock()
+	release[0] <- errors.New("killed")
+	time.Sleep(50 * time.Millisecond)
+	drawMu.Lock()
+	if !c.wifiBusy || c.wifi.msg != "" {
+		t.Fatalf("the first on, overtaken, changed the second: %+v", c.wifi)
+	}
+	drawMu.Unlock()
+	release[1] <- errors.New("exit 1")
+	drawMu.Lock()
+	settle(func() bool { return !c.wifiBusy })
+	if c.wifi.off || !strings.Contains(c.wifi.msg, "DHCP") {
+		t.Fatalf("a failed on should say why: %+v", c.wifi)
 	}
 }
