@@ -44,6 +44,18 @@ type videoPreview struct {
 	fail  map[int]time.Time   // pictures that couldn't be fetched, tried again 20 s later
 }
 
+// near is a picture at most d stretches from k (nil: none yet).
+func (p *videoPreview) near(k, d int) *image.RGBA {
+	for i := 1; i <= d; i++ {
+		for _, j := range []int{k - i, k + i} {
+			if img := p.pics[j]; img != nil {
+				return img
+			}
+		}
+	}
+	return nil
+}
+
 // previewStep is the length of a stretch: one picture for every ~1% of the film.
 func previewStep(dur float64) float64 { return min(max(dur/120, 2), 30) }
 
@@ -332,8 +344,8 @@ func (c *console) videoGestureParts() []*ovPart {
 		step := previewStep(v.probe.duration)
 		pic := v.prev.pics[int(v.scrub/step)]
 		w, h := previewSize(v.probe)
-		if pic == nil {
-			h = 0 // no picture yet: just the time
+		if pic == nil { // not here yet: the nearest one that is, else an empty frame (no jumping box)
+			pic = v.prev.near(int(v.scrub/step), 3)
 		}
 		tr := c.videoTrack()
 		kx := tr.Min.X + int(float64(tr.Dx())*min(v.scrub/v.probe.duration, 1))
@@ -341,10 +353,13 @@ func (c *console) videoGestureParts() []*ovPart {
 		if k := chapterAt(v.req.chapters, v.scrub); k >= 0 && len(v.req.chapters) > 1 {
 			label += " · " + v.req.chapters[k].Title
 		}
-		pw := max(w+16, min(ui.TextWidth(f.headline, visual(label))+60, 700))
+		pw := w + 16
+		if len(v.req.chapters) > 1 { // room for their names, the same for all
+			pw = 620
+		}
 		ph := h + 16 + 76
 		x := min(max(kx-pw/2, 40), W-40-pw)
-		key := fmt.Sprint(int(v.scrub*4), pic != nil, x, label)
+		key := fmt.Sprint(v.prev.gen, int(v.scrub/step), pic != nil, x, label)
 		parts = append(parts, c.ovKeep("preview", key, func(func(string, image.Rectangle)) *ovPart {
 			p := newOvPart(pw, ph, x, H-200-ph-20)
 			// The rounded box is drawn once per size and copied (a round shape per frame cost
@@ -369,17 +384,13 @@ func (c *console) videoGestureParts() []*ovPart {
 		parts = append(parts, c.ovKeep("menu", fmt.Sprint(rows, v.menuPage), func(add func(string, image.Rectangle)) *ovPart {
 			ph := 40 + 90 + menuRow*len(rows) + 30
 			x0, y0 := (W-menuW)/2, max((H-ph)/2, 20)
-			if v.menuPage == "subs" { // at the top: the subtitle shows under it in its new style
+			if v.menuPage == "subs" || menuParent(v.menuPage) == "subs" { // at the top: the subtitle shows under it in its new style
 				y0 = 20
 			}
 			p := newOvPart(menuW, ph, x0, y0)
 			ovRound(p.img, p.img.Rect, 40, ovGlass)
 			ovRound(p.img, p.img.Rect, 40, ovGlass) // twice: reads over a bright film
-			title := "Settings"
-			if v.menuPage == "subs" {
-				title = "Subtitle style"
-			}
-			ovText(p.img, f.title, 50, 40+62, title, false)
+			ovText(p.img, f.title, 50, 40+62, menuTitles[v.menuPage], false)
 			ovCircle(p.img, menuW-80, 40+45, 36, ovGlass)
 			line(p.img, menuW-94, 40+31, menuW-66, 40+59, 5, ovWhite)
 			line(p.img, menuW-66, 40+31, menuW-94, 40+59, 5, ovWhite)
@@ -391,9 +402,23 @@ func (c *console) videoGestureParts() []*ovPart {
 					ovRound(p.img, rr, 28, color.RGBA{255, 255, 255, 30})
 					add(r.id, rr.Add(image.Pt(x0, y0)))
 				}
-				ovText(p.img, f.headline, rr.Min.X+30, rr.Min.Y+56, r.name, false)
+				pick := strings.HasPrefix(r.id, "v:m:pick:")
+				nx := rr.Min.X + 30
+				if pick || r.id == "" && v.menuPage != "" { // a list: room for the tick
+					nx += 50
+				}
+				if r.on {
+					tx, ty := rr.Min.X+28, rr.Min.Y+42
+					line(p.img, tx, ty, tx+10, ty+12, 5, ovWhite)
+					line(p.img, tx+10, ty+12, tx+30, ty-12, 5, ovWhite)
+				}
+				name := r.name
+				if v.menuPage != "" {
+					name = clip(f.headline, name, menuW-180-ui.TextWidth(f.headline, visual(clip(f.headline, r.value, menuW-460))))
+				}
+				ovText(p.img, f.headline, nx, rr.Min.Y+56, name, false)
 				val := r.value
-				if r.id != "" && !strings.HasPrefix(r.name, "‹") {
+				if r.id != "" && !pick && !strings.HasPrefix(r.name, "‹") {
 					val += "  ›"
 				}
 				val = clip(f.headline, val, menuW-460)
@@ -406,7 +431,10 @@ func (c *console) videoGestureParts() []*ovPart {
 	return parts
 }
 
-type videoMenuRow struct{ name, value, id string }
+type videoMenuRow struct {
+	name, value, id string
+	on              bool // a list's choice in use
+}
 
 // videoMenuRows: the settings panel's rows (id "" = information only). Caller holds drawMu.
 func (c *console) videoMenuRows() []videoMenuRow {
@@ -414,51 +442,38 @@ func (c *console) videoMenuRows() []videoMenuRow {
 	if v.menuPage == "subs" {
 		return c.videoSubStyleRows()
 	}
+	if rows := c.videoChoiceRows(v.menuPage); rows != nil {
+		return rows
+	}
 	var rows []videoMenuRow
+	row := func(name, value, id string) { rows = append(rows, videoMenuRow{name: name, value: value, id: id}) }
 	if q := c.videoQualityLabel(); q != "" {
-		rows = append(rows, videoMenuRow{"Quality", q, "v:m:quality"})
+		row("Quality", q, "v:m:quality")
 	} else if v.req.ytHeight > 0 {
-		rows = append(rows, videoMenuRow{"Quality", strconv.Itoa(v.req.ytHeight) + "p (the only one)", ""})
+		row("Quality", strconv.Itoa(v.req.ytHeight)+"p (the only one)", "")
 	}
 	cc := "Off"
 	if v.subLang != "" {
 		cc = langName(v.subLang)
 	}
 	if len(v.subLangs) > 0 {
-		rows = append(rows, videoMenuRow{"Subtitles", cc, "v:m:cc"})
+		row("Subtitles", cc, "v:m:cc")
 	} else {
-		rows = append(rows, videoMenuRow{"Subtitles", "None for this video", ""})
+		row("Subtitles", "None for this video", "")
 	}
 	st := subStyleNow()
-	rows = append(rows, videoMenuRow{"Subtitle style", subSizes[st.size].name + " · " + subColours[st.colour].name + " · " + subBGs[st.bg], "v:m:subs"})
-	rows = append(rows, videoMenuRow{"Speed", strconv.FormatFloat(v.speed, 'g', -1, 64) + "×", "v:m:speed"})
+	row("Subtitle style", subSizes[st.size].name+" · "+subColours[st.colour].name+" · "+subBGs[st.bg], "v:m:subs")
+	row("Speed", strconv.FormatFloat(v.speed, 'g', -1, 64)+"×", "v:m:pg:speed")
 	// Sound: the earbuds get it only from the video chip (Android's sound goes to them).
-	switch {
-	case btConnected() && v.hw != nil && btSpeaker():
-		rows = append(rows, videoMenuRow{"Sound", "Speaker", "v:m:sound"})
-	case btConnected() && v.hw != nil:
-		rows = append(rows, videoMenuRow{"Sound", "Earbuds", "v:m:sound"})
-	case btConnected():
-		rows = append(rows, videoMenuRow{"Sound", "Speaker (earbuds need the video chip)", ""})
-	default:
-		rows = append(rows, videoMenuRow{"Sound", "Speaker", ""})
+	snd := "Speaker"
+	if mac := btSnapshot().conn; mac != "" && v.hw != nil && !btSpeaker() {
+		snd = btLabel(btKnownName(mac), mac)
 	}
+	row("Sound", snd, "v:m:pg:sound")
 	// Decoding: the video chip (Android's own decoder) or the processor (ffmpeg).
-	dec := "Processor"
-	if v.hw != nil {
-		dec = "Video chip"
-	}
-	if v.hw != nil || v.req.noHW {
-		rows = append(rows, videoMenuRow{"Decoding", dec, "v:m:decode"})
-	} else {
-		why := c.hwEligible(v, v.probe, v.audioURL)
-		if v.probe == nil || why == "" {
-			why = "picked by Margin"
-		}
-		rows = append(rows, videoMenuRow{"Decoding", "Processor (" + why + ")", ""})
-	}
+	row("Decoding", map[bool]string{true: "Video chip", false: "Processor"}[v.hw != nil], "v:m:pg:decode")
 	if v.hw == nil {
-		rows = append(rows, videoMenuRow{"Picture", map[bool]string{true: "Half size (faster)", false: "Sharp"}[v.light], "v:m:light"})
+		row("Picture", map[bool]string{true: "Half size (faster)", false: "Sharp"}[v.light], "v:m:pg:picture")
 	}
 	if p := v.probe; p != nil {
 		vid := strings.ToUpper(p.videoCodec)
@@ -468,7 +483,7 @@ func (c *console) videoMenuRows() []videoMenuRow {
 		if p.rateVal > 0 {
 			vid += fmt.Sprintf(" · %.3g fps", p.rateVal)
 		}
-		rows = append(rows, videoMenuRow{"Video", vid, ""})
+		row("Video", vid, "v:m:pg:decode")
 		snd := strings.ToUpper(p.audioCodec)
 		switch {
 		case v.audioURL != "" && snd == "":
@@ -479,9 +494,9 @@ func (c *console) videoMenuRows() []videoMenuRow {
 		if v.hw != nil && v.hw.remux != nil {
 			snd += " → AAC for the chip"
 		}
-		rows = append(rows, videoMenuRow{"Audio", snd, ""})
+		row("Audio", snd, map[bool]string{true: "v:m:pg:audio"}[len(p.audios) > 1])
 		if p.format != "" {
-			rows = append(rows, videoMenuRow{"Container", strings.Split(p.format, ",")[0], ""})
+			row("Container", strings.Split(p.format, ",")[0], "")
 		}
 	}
 	return rows
@@ -490,7 +505,7 @@ func (c *console) videoMenuRows() []videoMenuRow {
 // videoMenuTap handles the panel's rows. Caller holds drawMu.
 func (c *console) videoMenuTap(id string) bool {
 	v := c.vid
-	if c.videoSubStyleTap(id) {
+	if c.videoSubStyleTap(id) || c.videoChoiceTap(id) {
 		return true
 	}
 	switch id {
@@ -501,34 +516,11 @@ func (c *console) videoMenuTap(id string) bool {
 	case "v:m:subs":
 		v.menuPage = "subs"
 	case "v:m:back":
-		v.menuPage = ""
+		v.menuPage = menuParent(v.menuPage)
 	case "v:m:quality":
 		v.menuOpen, v.qualityOpen = false, true
 	case "v:m:cc":
 		v.menuOpen, v.ccOpen = false, true
-	case "v:m:speed":
-		c.videoTap("v:speed")
-		if c.vid == v {
-			v.menuOpen = true
-		}
-	case "v:m:light":
-		c.videoTap("v:light")
-		v.menuOpen = true
-	case "v:m:sound":
-		speaker := !btSpeaker()
-		btSetSpeaker(speaker)
-		c.toastVideo(map[bool]string{true: "Sound: speaker", false: "Sound: earbuds"}[speaker])
-	case "v:m:decode":
-		req := v.req
-		req.start, req.speed, req.subLang = v.pos, v.speed, v.subLang
-		req.noHW = v.hw != nil
-		if videoOpenHook != nil {
-			videoOpenHook(c, req)
-			return true
-		}
-		c.openVideo(req)
-		c.toastVideo(map[bool]string{true: "Decoding on the processor…", false: "Decoding on the video chip…"}[req.noHW])
-		return true
 	default:
 		return false
 	}

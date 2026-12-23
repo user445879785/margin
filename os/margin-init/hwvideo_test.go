@@ -92,6 +92,16 @@ func fakeMarginplay(logPath string) {
 				}
 			}
 			last = now
+			if mark := os.Getenv("MARGIN_FAKE_DIE"); mark != "" && playing && pos > 400 {
+				// Android's player dying mid-film: it says it's at 0 and stopped. Once a mark file
+				// (always with "always").
+				if _, err := os.Stat(mark); err != nil || mark == "always" {
+					if mark != "always" {
+						os.WriteFile(mark, nil, 0o644)
+					}
+					pos, playing = 0, false
+				}
+			}
 			p := 0
 			if playing {
 				p = 1

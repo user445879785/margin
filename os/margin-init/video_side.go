@@ -241,6 +241,7 @@ func (c *console) sideKey() string {
 
 // opaque marks every row of a part as ink (no transparent pixels to look for).
 func (o *ovPart) opaque() *ovPart {
+	o.solid = true
 	o.spans = make([][]ovSpan, o.img.Rect.Dy())
 	for y := range o.spans {
 		o.spans[y] = []ovSpan{{0, o.img.Rect.Dx()}}

@@ -100,7 +100,7 @@ func TestHWRemuxSoundConverted(t *testing.T) {
 // YouTube's picture and sound come apart: both go into the stream.
 func TestHWRemuxArgsTwoInputs(t *testing.T) {
 	a := strings.Join(hwRemuxArgs("http://v", "http://a", -1, 12.5), " ")
-	if !strings.Contains(a, "-ss 12.500 -i http://v -ss 12.500 -i http://a -map 0:v:0 -map 1:a:0") {
+	if !strings.Contains(a, "-reconnect 1 -reconnect_delay_max 20 -ss 12.500 -i http://v -reconnect 1 -reconnect_delay_max 20 -ss 12.500 -i http://a -map 0:v:0 -map 1:a:0") {
 		t.Fatal(a)
 	}
 }

@@ -544,6 +544,9 @@ func (c *console) hwEligible(v *videoPlayer, p *videoProbe, audioURL string) str
 	if audioURL != "" {
 		return "the sound is a stream of its own"
 	}
+	if v.req.audioPick > 0 {
+		return "a sound track was picked" // Android's player takes the first by itself
+	}
 	return hwCodecsOK(p)
 }
 
@@ -655,6 +658,7 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 	}
 	if rx != nil {
 		h.remux, h.base = rx, start
+		h.pos, h.lastPos = start, start // its stream starts there: no going there again (it opened twice)
 	}
 	limit := hwPrepareFile
 	if h.stream {
@@ -671,6 +675,7 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 		go func() { h.close(); hwMediaIdle() }()
 		return true
 	}
+	hwFails = 0 // it works: earlier failures were those films'
 	how := "as it is"
 	if rx != nil {
 		how = "sound converted to AAC"
@@ -686,11 +691,12 @@ func (c *console) hwTry(v *videoPlayer, p *videoProbe, u, audioURL string) bool 
 	}
 	v.hw, v.frame, v.fw, v.fh, v.msg, v.overlay, v.ovKey = h, hwFrame, 0, 0, "", nil, ""
 	// Margin's own screen goes black under the film (the letterbox bands are it).
-	s := c.s
-	clear(s.buf)
-	s.markRows(0, s.fbH-1)
-	if err := s.FlushFrame(); err != nil {
-		log.Printf("flush: %v", err)
+	if s := c.s; !v.mini {
+		clear(s.buf)
+		s.markRows(0, s.fbH-1)
+		if err := s.FlushFrame(); err != nil {
+			log.Printf("flush: %v", err)
+		}
 	}
 	c.hwPlace(v)
 	h.send("vol %d", min(pbSettingsNow().Volume, 100)*10)
@@ -775,7 +781,7 @@ func (c *console) hwEvents(v *videoPlayer, h *hwPlayer) {
 		case "error":
 			drawMu.Lock()
 			if c.vid == v && v.hw == h && !h.leaving {
-				c.hwFallback(v, rest)
+				c.hwLost(v, rest)
 			}
 			drawMu.Unlock()
 		case "#":
@@ -785,7 +791,7 @@ func (c *console) hwEvents(v *videoPlayer, h *hwPlayer) {
 	}
 	drawMu.Lock()
 	if c.vid == v && v.hw == h && !h.leaving {
-		c.hwFallback(v, "the helper stopped ("+h.notes.last()+")")
+		c.hwLost(v, "the helper stopped ("+h.notes.last()+")")
 	}
 	drawMu.Unlock()
 }
@@ -820,8 +826,13 @@ func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
 			c.videoRedraw()
 		}
 	case "playing":
-		v.pos = pos
 		dur := v.probe.duration
+		if !playing && pos < v.pos-3 {
+			// A player that died says 0: taken for the place, the film started over and that was
+			// kept for Continue Watching.
+			pos = v.pos
+		}
+		v.pos = pos
 		if !playing {
 			h.notPlaying++
 			if h.notPlaying >= 3 {
@@ -829,7 +840,7 @@ func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
 					c.videoEnded()
 					c.videoRedraw()
 				} else {
-					c.hwFallback(v, "the video chip stopped at "+clockText(pos))
+					c.hwLost(v, "the video chip stopped at "+clockText(pos))
 				}
 			}
 			return
@@ -841,7 +852,9 @@ func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
 			c.videoRedraw()
 		}
 	case "paused":
-		v.pos = pos
+		if pos >= v.pos-3 {
+			v.pos = pos
+		}
 	}
 	if time.Since(v.lastSave) > 10*time.Second && v.state == "playing" {
 		c.videoSavePos()
@@ -854,6 +867,10 @@ func (c *console) hwPos(v *videoPlayer, pos float64, playing bool) {
 func (c *console) hwTick(v *videoPlayer) {
 	h := v.hw
 	c.hwSync(v)
+	if why := hwStuck(v); why != "" {
+		c.hwLost(v, why)
+		return
+	}
 	if v.state == "playing" && h.playing && !h.posAt.IsZero() {
 		v.pos = h.pos + min(time.Since(h.posAt).Seconds(), 0.5)
 	}
@@ -885,16 +902,109 @@ func (c *console) hwSync(v *videoPlayer) {
 	}
 }
 
-// hwFallback: the chip failed while the film was open: the processor carries on from there.
+// hwStuckAfter: a film with no news from the chip this long is opened again.
+var hwStuckAfter = 25 * time.Second
+
+// hwStuck says why the film is taken for stuck ("" = it isn't). A torrent may wait for its data
+// as long as it needs. Caller holds drawMu.
+func hwStuck(v *videoPlayer) string {
+	h := v.hw
+	if h.leaving || v.req.job != nil || v.req.src != nil || h.seekAt.IsZero() || time.Since(h.seekAt) < hwStuckAfter {
+		return ""
+	}
+	switch {
+	case v.state == "seeking" && !h.keepPaused && time.Since(h.lastMove) > hwStuckAfter:
+		return "nothing moved for " + hwStuckAfter.String()
+	case v.state == "playing" && time.Since(h.posAt) > hwStuckAfter:
+		return "no word from the video chip for " + hwStuckAfter.String()
+	}
+	return ""
+}
+
+// hwTriesMax: how often in a row a film is opened again on the chip.
+const hwTriesMax = 3
+
+// hwLost: the chip's player stopped mid-film. It's opened again on the chip where the film was
+// (2026-12-23, the user's video stopped after 10 minutes and went to the processor, where it
+// lagged; closing it and opening it again played fine): only a film that keeps failing goes to
+// the processor. Caller holds drawMu.
+func (c *console) hwLost(v *videoPlayer, why string) {
+	h := v.hw
+	if time.Since(v.hwLostAt) > 2*time.Minute {
+		v.hwTries = 0
+	}
+	if v.hwTries >= hwTriesMax || v.speed != 1 || v.state == "ended" {
+		c.hwFallback(v, why)
+		return
+	}
+	v.hwTries++
+	v.hwLostAt = time.Now()
+	try, paused := v.hwTries, v.state == "paused"
+	log.Printf("playbox: video chip: %s: opening it again from %s (try %d)", why, clockText(v.pos), try)
+	wasMini := v.mini
+	h.ctlOff()
+	v.hw, v.frame, v.overlay, v.ovKey = nil, nil, nil, ""
+	v.state, v.loadAt = "starting", time.Now()
+	v.pos = max(v.pos-2, 0) // a moment again, rather than a moment missed
+	c.videoSavePos()
+	if !wasMini {
+		c.videoRedraw()
+	}
+	p, u, au := v.probe, v.url, v.audioURL
+	hwMediaDone()
+	go func() {
+		h.close()
+		if try > 1 { // Android's media server itself may be stuck: a new one
+			stopMediaServer()
+		}
+		if v.ctx.Err() != nil {
+			hwMediaIdle()
+			return
+		}
+		ok := c.hwTry(v, p, u, au)
+		drawMu.Lock()
+		defer drawMu.Unlock()
+		switch {
+		case c.vid != v:
+		case !ok:
+			c.hwToProcessor(v)
+		case paused && v.hw != nil:
+			v.hw.send("pause")
+			v.hw.keepPaused = true
+		}
+	}()
+}
+
+// hwToProcessor plays the film on the processor from where it was. YouTube's 1080p is too much
+// for it: 480p then. Caller holds drawMu.
+func (c *console) hwToProcessor(v *videoPlayer) {
+	v.hw = nil
+	if v.mini { // only the chip floats over the pages
+		v.mini, c.mode = false, modeVideo
+	}
+	if v.req.prepare != nil && v.req.ytHeight > 480 {
+		req := v.req
+		req.start, req.speed, req.subLang, req.noHW = v.pos, v.speed, v.subLang, v.speed == 1
+		req.ytWant, req.direct, req.audioURL, req.lower = 0, "", "", nil
+		if videoOpenHook != nil {
+			videoOpenHook(c, req)
+			return
+		}
+		c.openVideo(req)
+	} else {
+		c.videoStart(v.pos, false)
+	}
+	c.toastVideo("Playing on the processor. ⚙ › Decoding goes back to the video chip")
+}
+
+// hwFallback: the chip can't go on with the film: the processor carries on from there.
 // Caller holds drawMu.
 func (c *console) hwFallback(v *videoPlayer, why string) {
 	h := v.hw
 	h.ctlOff()
 	v.hw, v.frame, v.overlay, v.ovKey = nil, nil, nil, ""
-	hwFails++
 	log.Printf("playbox: video chip: %s: on the processor from %s", why, clockText(v.pos))
-	c.toastVideo("Video chip stopped: playing on the processor")
-	pos, ended := v.pos, v.state == "ended"
+	ended := v.state == "ended"
 	v.state = "starting"
 	c.videoRedraw()
 	hwMediaDone()
@@ -907,9 +1017,9 @@ func (c *console) hwFallback(v *videoPlayer, why string) {
 			return
 		}
 		if ended {
-			pos = 0
+			v.pos = 0
 		}
-		c.videoStart(pos, false)
+		c.hwToProcessor(v)
 	}()
 }
 
@@ -1044,6 +1154,10 @@ func (c *console) hwRows(h *hwPlayer, y0, y1 int, parts []*ovPart) {
 					nx0, nx1 = W-nx1, W-nx0
 				}
 				ink[0], ink[1] = min(ink[0], nx0), max(ink[1], nx1)
+				if p.solid && y >= p.solidFrom && !flip { // the sliding sheets: whole rows at a time
+					copy(row[nx0*4:nx1*4], src[4*x0:4*x1])
+					continue
+				}
 				for x := x0; x < x1; x++ {
 					nx := p.x + x
 					if flip {

@@ -246,6 +246,9 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 		c.yt.pf = append(c.yt.pf, v.ID)
 	}
 	gap := 26
+	// No wider than what slides as one picture: past that the row was painted again a few times
+	// a second under the finger (Recommended and History, 30 videos: they jumped).
+	vs = vs[:min(len(vs), (rowStripCols-2*pageGutter+gap)/(ytCardW+gap))]
 	band := image.Rect(0, y-10, c.s.W, y+ytCardH+170)
 	ids := make([]string, len(vs))
 	for i, v := range vs {
@@ -818,7 +821,7 @@ func ytPrepare(id string) func(*videoReq) error {
 		// Up to 1080p H.264 when the video chip plays it (the sound, a stream of its own, is
 		// put with the picture by hwremux.go); 480p on the processor.
 		maxH, lowH := 480, 360
-		if chipReady() {
+		if chipReady() && !r.noHW && (r.speed == 0 || r.speed == 1) {
 			maxH, lowH = 1080, 480
 		}
 		r.upgrade = nil

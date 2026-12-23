@@ -1675,6 +1675,23 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       (videoPress), and taps on ±10 (or a side) add up and seek once, 350 ms after the last
       (videoNudge; each tap restarted the stream). Tests: video_press_test.go,
       player_speed_test.go. **Not verified on the tablet.**
+- [x] **YouTube no longer stops after 10 minutes, ⚙ rows open lists, place kept, rows slide (2026-12-23,
+      playbox_torrent.go, hwremux.go, hwvideo.go, video_choices.go; user: "it keeps crashing after 10 min,
+      said switching to processor, laggy; can't switch speaker/Bluetooth there; every setting should list
+      its choices; sliding is buggy").** Likely cause, reproduced on the PC with a fake server, no tablet
+      log seen: the relay read YouTube's sound at playing speed, so one 10 MB piece took ~10 min, and it
+      gave up at the 6th cut in a piece even when each try got further. Now relayChunked reads ahead
+      (copyAhead, 4 MB pieces) and counts only tries with no progress; hwRemux keeps one ffmpeg and
+      answers `Range` from its buffer (remuxRun). A chip player that stops or is stuck 25 s
+      is opened again on the chip at the same place (hwLost, 3 tries within 2 min of each other), then
+      the processor, YouTube at 480p (hwToProcessor). A dying player's "position 0" is no longer saved as
+      the place; 200 places are kept, not 20. ⚙: each row with choices opens a ticked list (v.menuPage,
+      `v:m:pg:<page>`, `v:m:pick:<page>:<choice>`): Sound (speaker, each known Bluetooth device; from the
+      processor it reopens on the chip), Decoding, Speed, Picture, Audio track, subtitle looks. YouTube
+      rows stop at what one strip holds (rowStripCols, ~25 videos); the More videos sheet copies whole
+      rows (2.8 -> 1.5 ms a frame on the PC); the scrub preview keeps its size. Recommended for You starts
+      from YouTube's own related videos of the last 5 watched. Tests: relay_slow_test.go, hwlost_test.go,
+      video_choices_test.go. **Not verified on the tablet.**
 - [x] **DNS over HTTPS fallback (2026-12-11, dns_doh.go, proxy.go, update.sh; user's photo: `update`
       failed, "Could not resolve host: codeload.github.com (Timeout while contacting DNS servers)" and
       the proxy's 502, Wi-Fi icon on).** No DNS server answered on port 53 (router, 1.1.1.1, 8.8.8.8).

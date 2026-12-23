@@ -542,6 +542,7 @@ func (c *console) paintArrived() {
 	if len(painted) == 0 {
 		return
 	}
+	c.prefetchRows() // whole again before a finger slides them
 	sy, hh := c.scrollY(), c.page.header
 	for _, r := range painted {
 		if c.disp != nil {

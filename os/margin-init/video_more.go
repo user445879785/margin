@@ -313,7 +313,7 @@ func (c *console) videoMoreParts() []*ovPart {
 	} else {
 		copy(m.part.Pix, m.bg.Pix)
 	}
-	p := &ovPart{img: m.part, y: top, redrawn: true}
+	p := &ovPart{img: m.part, y: top, redrawn: true, solid: true, solidFrom: 48} // under its rounded top
 	v.buttons = append(v.buttons, button{"v:more", image.Rect(W-200, top, W-40, top+110)})
 	switch {
 	case v.more.loading:

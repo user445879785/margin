@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -29,8 +30,8 @@ type hwRemux struct {
 	audio int    // the sound stream's index in src (-1: none)
 
 	mu    sync.Mutex
-	start float64 // where the next request starts
-	cur   *exec.Cmd
+	start float64 // where the stream starts
+	run   *remuxRun
 }
 
 // hwRemuxCmd makes ffmpeg's command (Alpine's, as for the processor's path); tests replace it.
@@ -40,10 +41,18 @@ var hwRemuxCmd = func(ctx context.Context, args []string) *exec.Cmd {
 
 func hwRemuxArgs(src, asrc string, audio int, start float64) []string {
 	ss := strconv.FormatFloat(start, 'f', 3, 64)
-	a := []string{"-nostdin", "-loglevel", "error", "-ss", ss, "-i", src}
+	// A read that breaks is taken up again where it was, instead of ending the film there.
+	again := func(u string) []string {
+		if !strings.HasPrefix(u, "http://") {
+			return nil
+		}
+		return []string{"-reconnect", "1", "-reconnect_delay_max", "20"}
+	}
+	a := append([]string{"-nostdin", "-loglevel", "error"}, again(src)...)
+	a = append(a, "-ss", ss, "-i", src)
 	switch {
 	case asrc != "": // the sound is a stream of its own (YouTube)
-		a = append(a, "-ss", ss, "-i", asrc, "-map", "0:v:0", "-map", "1:a:0")
+		a = append(append(a, again(asrc)...), "-ss", ss, "-i", asrc, "-map", "0:v:0", "-map", "1:a:0")
 	case audio >= 0:
 		a = append(a, "-map", "0:v:0", "-map", "0:"+strconv.Itoa(audio))
 	default:
@@ -69,66 +78,201 @@ func (r *hwRemux) url() string {
 	return fmt.Sprintf("HTTP://%s/film.ts", r.ln.Addr())
 }
 
+// setStart: the next request gets a new stream, from t.
 func (r *hwRemux) setStart(t float64) {
 	r.mu.Lock()
 	r.start = t
+	old := r.run
+	r.run = nil
 	r.mu.Unlock()
+	if old != nil {
+		old.stop()
+	}
 }
 
-// serve answers one of the player's requests with a stream from the start set: a newer request
-// ends the one before (the player it was for is being replaced).
-func (r *hwRemux) serve(w http.ResponseWriter, req *http.Request) {
-	r.mu.Lock()
-	if r.cur != nil && r.cur.Process != nil {
-		r.cur.Process.Kill()
-	}
-	start := r.start
-	cmd := hwRemuxCmd(req.Context(), hwRemuxArgs(r.src, r.asrc, r.audio, start))
+// remuxRun is one ffmpeg and what it made that may still be wanted. Android's player fills its
+// own store, stops reading for minutes, and may ask for the stream again from a byte it hasn't
+// had ("Range: bytes=N-"): answering that with the film from the start again broke it.
+type remuxRun struct {
+	cancel context.CancelFunc
+
+	mu     sync.Mutex
+	cond   *sync.Cond
+	buf    []byte
+	base   int64 // the stream's byte buf starts at
+	want   int64 // the next byte the player takes
+	reader int   // the request being answered: a newer one takes over
+	ended  bool
+	closed bool
+}
+
+const (
+	remuxAhead = 1 << 20 // made before the player asks
+	remuxBack  = 4 << 20 // kept after it was sent
+)
+
+func (r *hwRemux) startRun(start float64) (*remuxRun, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := hwRemuxCmd(ctx, hwRemuxArgs(r.src, r.asrc, r.audio, start))
 	out, err := cmd.StdoutPipe()
 	if err == nil {
 		cmd.Stderr = &logWriter{prefix: "playbox: sound conversion: "}
 		err = cmd.Start()
 	}
 	if err != nil {
-		r.mu.Unlock()
-		log.Printf("playbox: sound conversion: %v", err)
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		cancel()
+		return nil, err
+	}
+	q := &remuxRun{cancel: cancel}
+	q.cond = sync.NewCond(&q.mu)
+	go func() {
+		q.pump(out)
+		cancel()
+		if cmd.Process != nil {
+			cmd.Process.Kill()
+		}
+		err := cmd.Wait()
+		q.mu.Lock()
+		closed, made := q.closed, q.base+int64(len(q.buf))
+		q.mu.Unlock()
+		if !closed {
+			log.Printf("playbox: sound conversion ended after %d MB (%v)", made>>20, err)
+		}
+	}()
+	return q, nil
+}
+
+// pump keeps what ffmpeg makes, a little ahead of the player.
+func (q *remuxRun) pump(out io.Reader) {
+	b := make([]byte, 64<<10)
+	for {
+		n, err := out.Read(b)
+		q.mu.Lock()
+		for !q.closed && q.base+int64(len(q.buf))-q.want > remuxAhead {
+			q.cond.Wait()
+		}
+		if old := q.want - q.base; old > 2*remuxBack { // now and then, not at every read
+			k := copy(q.buf, q.buf[old-remuxBack:])
+			q.buf, q.base = q.buf[:k], q.want-remuxBack
+		}
+		q.buf = append(q.buf, b[:n]...)
+		q.ended = q.ended || err != nil
+		done := q.ended || q.closed
+		q.cond.Broadcast()
+		q.mu.Unlock()
+		if done {
+			return
+		}
+	}
+}
+
+func (q *remuxRun) stop() {
+	q.mu.Lock()
+	q.closed = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
+	q.cancel()
+}
+
+// take answers a request from byte from on; false if that is gone (or never was).
+func (q *remuxRun) take(from int64) (reader int, ok bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.closed || from < q.base || from > q.base+int64(len(q.buf)) {
+		return 0, false
+	}
+	q.reader++
+	q.want = from
+	q.cond.Broadcast()
+	return q.reader, true
+}
+
+// next is the bytes at from (waiting for them), nil at the end or once another request took over.
+func (q *remuxRun) next(reader int, from int64, b []byte) []byte {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for !q.closed && q.reader == reader && !q.ended && from >= q.base+int64(len(q.buf)) {
+		q.cond.Wait()
+	}
+	if q.closed || q.reader != reader || from >= q.base+int64(len(q.buf)) {
+		return nil
+	}
+	n := copy(b, q.buf[from-q.base:])
+	q.want = from + int64(n)
+	q.cond.Broadcast()
+	return b[:n]
+}
+
+// serve answers the player: the stream from where it starts, or carried on from the byte it asks.
+func (r *hwRemux) serve(w http.ResponseWriter, req *http.Request) {
+	var from int64
+	fmt.Sscanf(req.Header.Get("Range"), "bytes=%d-", &from)
+	r.mu.Lock()
+	q := r.run
+	var reader int
+	ok := false
+	if q != nil {
+		reader, ok = q.take(from)
+	}
+	if !ok && from == 0 { // a stream of its own
+		if q != nil {
+			q.stop()
+		}
+		var err error
+		if q, err = r.startRun(r.start); err != nil {
+			r.run = nil
+			r.mu.Unlock()
+			log.Printf("playbox: sound conversion: %v", err)
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		r.run = q
+		reader, ok = q.take(0)
+	}
+	start := r.start
+	r.mu.Unlock()
+	log.Printf("playbox: sound conversion for the chip from %s (range %q, had %v)", clockText(start), req.Header.Get("Range"), ok)
+	if !ok {
+		http.Error(w, "that part is gone", http.StatusRequestedRangeNotSatisfiable)
 		return
 	}
-	r.cur = cmd
-	r.mu.Unlock()
-	log.Printf("playbox: sound conversion for the chip from %s (range %q)", clockText(start), req.Header.Get("Range"))
+	stop := context.AfterFunc(req.Context(), func() { // the player went: don't wait for bytes for it
+		q.mu.Lock()
+		if q.reader == reader {
+			q.reader++
+		}
+		q.cond.Broadcast()
+		q.mu.Unlock()
+	})
+	defer stop()
 	w.Header().Set("Content-Type", "video/mp2t")
 	w.WriteHeader(http.StatusOK)
 	fl, _ := w.(http.Flusher)
 	buf := make([]byte, 64<<10)
 	for {
-		n, err := out.Read(buf)
-		if n > 0 {
-			if _, werr := w.Write(buf[:n]); werr != nil {
-				break
-			}
-			if fl != nil {
-				fl.Flush()
-			}
+		b := q.next(reader, from, buf)
+		if b == nil {
+			return
 		}
-		if err != nil {
-			break
+		if _, err := w.Write(b); err != nil {
+			return
 		}
+		if fl != nil {
+			fl.Flush()
+		}
+		from += int64(len(b))
 	}
-	if cmd.Process != nil {
-		cmd.Process.Kill()
-	}
-	cmd.Wait()
 }
 
 func (r *hwRemux) close() {
 	r.srv.Close()
 	r.mu.Lock()
-	if r.cur != nil && r.cur.Process != nil {
-		r.cur.Process.Kill()
-	}
+	q := r.run
+	r.run = nil
 	r.mu.Unlock()
+	if q != nil {
+		q.stop()
+	}
 }
 
 // logWriter sends a command's error lines to init.log.
@@ -178,7 +322,7 @@ func (c *console) hwRemuxSeek(v *videoPlayer, t float64, keepPaused bool) {
 			if nh != nil {
 				go nh.close()
 			}
-			c.hwFallback(v, "going to "+clockText(t)+": "+err.Error())
+			c.hwLost(v, "going to "+clockText(t)+": "+err.Error())
 			return
 		}
 		old.qmu.Lock()

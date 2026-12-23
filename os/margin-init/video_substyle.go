@@ -101,31 +101,23 @@ func delayText(d float64) string {
 // videoSubStyleRows: the settings panel's page for subtitles. Caller holds drawMu.
 func (c *console) videoSubStyleRows() []videoMenuRow {
 	st := subStyleNow()
+	row := func(name, value, id string) videoMenuRow { return videoMenuRow{name: name, value: value, id: id} }
 	return []videoMenuRow{
-		{"‹ Back", "", "v:m:back"},
-		{"Text size", subSizes[st.size].name, "v:m:ss:size"},
-		{"Colour", subColours[st.colour].name, "v:m:ss:colour"},
-		{"Background", subBGs[st.bg], "v:m:ss:bg"},
-		{"Font", subFonts[st.font], "v:m:ss:font"},
-		{"Timing", delayText(st.delay), "v:m:ss:delay0"},
-		{"Show earlier", "−0.25 s", "v:m:ss:earlier"},
-		{"Show later", "+0.25 s", "v:m:ss:later"},
+		row("‹ Back", "", "v:m:back"),
+		row("Text size", subSizes[st.size].name, "v:m:pg:ss-size"),
+		row("Colour", subColours[st.colour].name, "v:m:pg:ss-colour"),
+		row("Background", subBGs[st.bg], "v:m:pg:ss-bg"),
+		row("Font", subFonts[st.font], "v:m:pg:ss-font"),
+		row("Timing", delayText(st.delay), "v:m:ss:delay0"),
+		row("Show earlier", "−0.25 s", "v:m:ss:earlier"),
+		row("Show later", "+0.25 s", "v:m:ss:later"),
 	}
 }
 
-// videoSubStyleTap: a row of the page: each tap moves to the next choice. Caller holds drawMu.
+// videoSubStyleTap: a row of the page: its timing (the looks have lists: video_choices.go). Caller holds drawMu.
 func (c *console) videoSubStyleTap(id string) bool {
 	s := pbSettingsNow()
-	next := func(i, n int) int { return (min(max(i, 0), n-1) + 1) % n }
 	switch id {
-	case "v:m:ss:size":
-		s.SubSize = next(s.SubSize+1, len(subSizes)) - 1
-	case "v:m:ss:colour":
-		s.SubColour = next(s.SubColour, len(subColours))
-	case "v:m:ss:bg":
-		s.SubBG = next(s.SubBG, len(subBGs))
-	case "v:m:ss:font":
-		s.SubFont = next(s.SubFont, len(subFonts))
 	case "v:m:ss:earlier":
 		s.SubDelay = max(s.SubDelay-0.25, -10)
 	case "v:m:ss:later":
@@ -136,6 +128,12 @@ func (c *console) videoSubStyleTap(id string) bool {
 		return false
 	}
 	s.save()
+	c.subStyleChanged()
+	return true
+}
+
+// subStyleChanged draws the subtitle again in its new style. Caller holds drawMu.
+func (c *console) subStyleChanged() {
 	if v := c.vid; v != nil {
 		v.subImg, v.subText = nil, "" // drawn again in the new style
 		if v.subLang == "" && len(v.subLangs) > 0 {
@@ -143,7 +141,6 @@ func (c *console) videoSubStyleTap(id string) bool {
 		}
 		c.videoRedraw()
 	}
-	return true
 }
 
 // subDelayed: the time to look up a subtitle at, with the timing setting.

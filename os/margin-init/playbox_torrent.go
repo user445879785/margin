@@ -877,11 +877,14 @@ func serveRelay(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// relayChunk is the piece a chunked relay asks for at a time.
-var relayChunk int64 = 10 << 20
+// relayChunk is the piece a chunked relay asks for at a time (and at most keeps in memory).
+var relayChunk int64 = 4 << 20
 
 // relayPieceWait is the longest wait between tries of a piece (1, 2, 4, 8, 16 s: ~30 s in all).
 var relayPieceWait = 16 * time.Second
+
+// relayBreakWait is the wait before a connection that was cut is picked up again.
+var relayBreakWait = time.Second
 
 // relayChunked answers a range (or the whole file) by asking the source for it piece by piece,
 // as one answer to the player.
@@ -950,17 +953,20 @@ func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*htt
 	}
 	pos := start
 	for tries := 0; pos <= end; {
-		n, err := io.Copy(w, resp.Body)
+		n, err := copyAhead(w, resp.Body)
 		resp.Body.Close()
 		pos += n
 		if r.Context().Err() != nil {
 			return
 		}
+		if n > 0 {
+			tries = 0 // it got further: only breaks with nothing between them count
+		}
 		if err != nil {
 			if tries++; tries > 5 {
 				return
 			}
-			time.Sleep(time.Second)
+			time.Sleep(relayBreakWait)
 		} else {
 			tries = 0
 		}
@@ -986,6 +992,54 @@ func relayChunked(w http.ResponseWriter, r *http.Request, get func(string) (*htt
 			}
 		}
 	}
+}
+
+// copyAhead copies body to w, reading it as fast as it comes whatever w takes: the player takes
+// a film at the speed it plays, and a server cuts a connection left waiting that long.
+func copyAhead(w io.Writer, body io.Reader) (int64, error) {
+	type part struct {
+		b   []byte
+		err error
+	}
+	const size = 16 << 10
+	parts := make(chan part, relayChunk/size+2)
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		for {
+			p := part{b: make([]byte, size)}
+			n := 0
+			for n < size && p.err == nil {
+				var m int
+				m, p.err = body.Read(p.b[n:])
+				n += m
+			}
+			p.b = p.b[:n]
+			select {
+			case parts <- p:
+			case <-stop:
+				return
+			}
+			if p.err != nil {
+				return
+			}
+		}
+	}()
+	var done int64
+	for p := range parts {
+		n, err := w.Write(p.b)
+		done += int64(n)
+		if err != nil {
+			return done, err
+		}
+		if p.err == io.EOF {
+			return done, nil
+		}
+		if p.err != nil {
+			return done, p.err
+		}
+	}
+	return done, nil
 }
 
 // relayClient is the client the relay uses; tests replace it.

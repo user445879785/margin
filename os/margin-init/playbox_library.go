@@ -165,17 +165,21 @@ func (l *pbLibrary) played(it metaItem, episode, epLabel string, pos, dur float6
 			Updated: time.Now(), Position: pos, Duration: dur, Episode: episode, EpLabel: epLabel}
 		l.Recent = append([]pbEntry{e}, l.Recent...)
 	}
-	if len(l.Recent) > 20 {
-		l.Recent = l.Recent[:20]
+	if len(l.Recent) > recentKept {
+		l.Recent = l.Recent[:recentKept]
 	}
 	l.save()
 }
+
+// recentKept: how many places are remembered (Continue Watching shows the last 20: with only
+// those kept, twenty videos later an older one started from the beginning).
+const recentKept = 200
 
 func (l *pbLibrary) lists() (saved, recent []pbEntry, downloads []pbDownload) {
 	l.load()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return append([]pbEntry(nil), l.Saved...), append([]pbEntry(nil), l.Recent...), append([]pbDownload(nil), l.Downloads...)
+	return append([]pbEntry(nil), l.Saved...), append([]pbEntry(nil), l.Recent[:min(len(l.Recent), 20)]...), append([]pbDownload(nil), l.Downloads...)
 }
 
 func (l *pbLibrary) addDownload(d pbDownload) {

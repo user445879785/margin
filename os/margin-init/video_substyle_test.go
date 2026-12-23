@@ -39,9 +39,12 @@ func TestSubtitleStyleFromPlayer(t *testing.T) {
 		t.Fatalf("page %q open %v", v.menuPage, v.menuOpen)
 	}
 	shot(t, c, "player-substyle-menu")
-	tapID(t, c, v, "v:m:ss:size")   // Medium → Large
-	tapID(t, c, v, "v:m:ss:colour") // White → Yellow
-	tapID(t, c, v, "v:m:ss:bg")     // Shadow → Dark box
+	tapID(t, c, v, "v:m:pg:ss-size")
+	tapID(t, c, v, "v:m:pick:ss-size:2") // Large
+	tapID(t, c, v, "v:m:pg:ss-colour")
+	tapID(t, c, v, "v:m:pick:ss-colour:1") // Yellow
+	tapID(t, c, v, "v:m:pg:ss-bg")
+	tapID(t, c, v, "v:m:pick:ss-bg:1") // Dark box
 	tapID(t, c, v, "v:m:ss:later")
 	st := subStyleNow()
 	if subSizes[st.size].name != "Large" || subColours[st.colour].name != "Yellow" || subBGs[st.bg] != "Dark box" || st.delay != 0.25 {

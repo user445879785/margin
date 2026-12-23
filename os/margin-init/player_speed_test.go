@@ -106,6 +106,14 @@ func TestPlayerTouchSpeed(t *testing.T) {
 			c.videoGestureFrame("bar")
 		})
 		v.bar = ""
+		for i := 0; i < 16; i++ {
+			v.more.list = append(v.more.list, ytVideo{ID: "v" + string(rune('a'+i)), Title: "A video like this one", Duration: 100})
+		}
+		v.more.open, v.more.rise = true, 1
+		c.videoRedraw()
+		measure("more videos slide", func() { n++ }, func() { v.more.off = 37 * (n % 50); c.videoMoreFrame() })
+		v.more.open = false
+		c.videoRedraw()
 		if !chip {
 			measure("film frame, controls", func() {}, c.videoCompose)
 		}

@@ -499,6 +499,22 @@ func ytForYou(ctx context.Context) ([]ytVideo, error) {
 	}
 	var lists [][]ytVideo
 	var lastErr error
+	// What YouTube itself puts beside the videos watched last; searches only make up for it.
+	if runYtdlpHook == nil || relatedInTests { // tests fake yt-dlp: no real YouTube calls
+		n := 0
+		for _, v := range hist[:min(len(hist), 5)] {
+			vs, err := ytRelatedHook(ctx, v.ID)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			lists = append(lists, vs)
+			n += len(vs)
+		}
+		if n >= 20 {
+			seeds = nil
+		}
+	}
 	for _, q := range seeds {
 		vs, err := ytSearch(ctx, q, 10)
 		if err != nil {

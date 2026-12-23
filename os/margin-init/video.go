@@ -67,6 +67,7 @@ type videoReq struct {
 	lower      *ytPick                // a smaller picture to fall back on if this one can't keep up
 	prepare    func(*videoReq) error  // fills in direct/audioURL off the screen's lock (asks YouTube)
 	ytWant     int                    // YouTube: the picture height asked for (0: the best that plays smoothly)
+	audioPick  int                    // the sound track picked in the player: 1 = the first (0: the film's default)
 	noHW       bool                   // the player's settings asked for the processor (not the video chip)
 	ytHeight   int                    // YouTube: the height playing
 	ytHeights  []int                  // YouTube: the heights it has, best first
@@ -96,7 +97,14 @@ type videoProbe struct {
 	// For the video chip (hwvideo.go): what it can play.
 	audioCodec string
 	pixFmt     string
+	audios     []audioTrack
 	format     string // ffprobe's format_name: "mov,mp4,m4a,3gp,3g2,mj2", "matroska,webm"...
+}
+
+// audioTrack is one of a film's sounds (⚙ > Audio lists them).
+type audioTrack struct {
+	index             int // ffprobe's stream index
+	codec, lang, name string
 }
 
 type videoPlayer struct {
@@ -168,6 +176,9 @@ type videoPlayer struct {
 	ticker                bool
 	pauseNext             bool      // show the next frame, then pause (a seek while paused)
 	hw                    *hwPlayer // the film is on the video chip (hwvideo.go)
+	hwTries               int       // times in a row it was opened again on the chip (hwLost)
+	hwLostAt              time.Time // the last of them
+	wantBT                string    // earbuds picked in ⚙ > Sound, still connecting: the film goes to them (soundArrived)
 	overlay               []*ovPart
 	ovKey                 string   // what the overlay shows (videoOverlayKey): same key = the same parts
 	ovBuilds              int      // overlays drawn, for the frame log
@@ -321,6 +332,7 @@ func probeFrom(streams []probeStream, duration string) (*videoProbe, error) {
 			}
 			p.rate, p.rateVal = outputRate(s.AvgRate, s.RRate)
 		case "audio":
+			p.audios = append(p.audios, audioTrack{s.Index, s.CodecName, s.Tags["language"], s.Tags["title"]})
 			def := s.Disposition["default"] == 1
 			if p.audio < 0 || def && !audioDef {
 				p.audio, audioDef, p.audioCodec = s.Index, def, s.CodecName
@@ -1362,6 +1374,9 @@ func (c *console) videoPrepare(v *videoPlayer) {
 		fail("This film can't be played: " + videoErr(err))
 		return
 	}
+	if k := v.req.audioPick; k > 0 && k <= len(p.audios) {
+		p.audio, p.audioCodec = p.audios[k-1].index, p.audios[k-1].codec
+	}
 	// The tablet's video chip, the way Android played films (hwvideo.go); else the processor.
 	if c.hwTry(v, p, url, audioURL) {
 		return
@@ -1669,6 +1684,11 @@ func (c *console) videoTicker(v *videoPlayer) {
 			if v.hw != nil {
 				c.hwTick(v)
 				wait = 100 * time.Millisecond
+			}
+			c.soundArrived(v)
+			if c.vid != v { // it was opened again for the earbuds
+				drawMu.Unlock()
+				return
 			}
 			c.videoPreviewsAhead(v)
 			c.videoWarm(v)
@@ -1985,19 +2005,9 @@ func (c *console) videoTap(id string) {
 	case "v:cc": // the CC icon: a short list, Off and the languages (videoCCParts)
 		v.ccOpen = !v.ccOpen
 		v.qualityOpen, v.menuOpen = false, false
-	case "v:speed":
-		next := 0
-		for i, s := range videoSpeeds {
-			if s == v.speed {
-				next = (i + 1) % len(videoSpeeds)
-			}
-		}
-		v.speed = videoSpeeds[next]
-		if v.req.onSpeed != nil {
-			v.req.onSpeed(v.speed)
-		}
-		c.toastVideo(strconv.FormatFloat(v.speed, 'g', -1, 64) + "×")
-		c.videoRestart()
+	case "v:speed": // its list
+		c.videoChoiceTap("v:m:pg:speed")
+		return
 	case "v:more":
 		v.side.open = false
 		if v.hw != nil {
@@ -2240,12 +2250,14 @@ func (c *console) videoTouch(p TouchPoint) {
 type ovSpan struct{ x0, x1 int }
 
 type ovPart struct {
-	img   *image.RGBA // premultiplied
-	x, y  int
-	spans [][]ovSpan
-	live  bool // part of the loading screen, redrawn alone a few times a second
-	spin  bool // the spinner, redrawn alone at every frame
-	clock bool // the loading screen's running clock, redrawn with it
+	img       *image.RGBA // premultiplied
+	x, y      int
+	spans     [][]ovSpan
+	solid     bool // every pixel in spans is opaque, from row solidFrom down
+	solidFrom int
+	live      bool // part of the loading screen, redrawn alone a few times a second
+	spin      bool // the spinner, redrawn alone at every frame
+	clock     bool // the loading screen's running clock, redrawn with it
 
 	redrawn bool // its picture is drawn again in place: never taken for the one drawn before
 }
