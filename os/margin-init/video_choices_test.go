@@ -100,7 +100,7 @@ func TestYtRowSlidable(t *testing.T) {
 	}
 	p := &page{img: canvas(c.s.W, 1200)}
 	c.ytRow(p, "x", "Recommended for You", 100, vs, "")
-	if r := &p.rows[0]; !c.slidable(r) || r.contentW < 11000 {
+	if r := &p.rows[0]; !c.slidable(r) || 3*4*r.contentW*r.r.Dy() > rowWholeBudget {
 		t.Fatalf("row %d wide, %d high", r.contentW, r.r.Dy())
 	}
 }

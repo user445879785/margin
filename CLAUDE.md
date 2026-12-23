@@ -1688,10 +1688,15 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       the place; 200 places are kept, not 20. ⚙: each row with choices opens a ticked list (v.menuPage,
       `v:m:pg:<page>`, `v:m:pick:<page>:<choice>`): Sound (speaker, each known Bluetooth device; from the
       processor it reopens on the chip), Decoding, Speed, Picture, Audio track, subtitle looks. YouTube
-      rows stop at what one strip holds (rowStripCols, ~25 videos); the More videos sheet copies whole
+      rows stop at 14 videos (ytRowMax); the More videos sheet copies whole
       rows (2.8 -> 1.5 ms a frame on the PC); the scrub preview keeps its size. Recommended for You starts
       from YouTube's own related videos of the last 5 watched. Tests: relay_slow_test.go, hwlost_test.go,
       video_choices_test.go. **Not verified on the tablet.**
+      The same evening, on the tablet: "everything lags", the volume bar stuck. The first version's
+      25-video rows (~20 MB each) didn't fit rowWholeBudget (40 MB), and prefetchRows painted the row that
+      didn't fit again every 60 ms, for ever, under drawMu, also behind a film (33 paints in 2.5 s on the
+      PC). Now a row without room is skipped, nothing is painted ahead under a film, and YouTube rows
+      are small enough to be kept. Test: row_loop_test.go. **Not verified on the tablet.**
 - [x] **DNS over HTTPS fallback (2026-12-11, dns_doh.go, proxy.go, update.sh; user's photo: `update`
       failed, "Could not resolve host: codeload.github.com (Timeout while contacting DNS servers)" and
       the proxy's 502, Wi-Fi icon on).** No DNS server answered on port 53 (router, 1.1.1.1, 8.8.8.8).

@@ -229,6 +229,9 @@ func (c *console) ytThumb(img *image.RGBA, r image.Rectangle, v ytVideo) {
 	}
 }
 
+// ytRowMax: videos in a sideways row.
+const ytRowMax = 14
+
 // ytRow draws a titled row of video cards that slides sideways. Returns the y under it.
 func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note string) int {
 	f := apple()
@@ -246,9 +249,9 @@ func (c *console) ytRow(p *page, id, title string, y int, vs []ytVideo, note str
 		c.yt.pf = append(c.yt.pf, v.ID)
 	}
 	gap := 26
-	// No wider than what slides as one picture: past that the row was painted again a few times
-	// a second under the finger (Recommended and History, 30 videos: they jumped).
-	vs = vs[:min(len(vs), (rowStripCols-2*pageGutter+gap)/(ytCardW+gap))]
+	// Few enough to slide as one picture, and for the rows on screen to be painted ahead and kept
+	// together (rowWholeBudget): 30 videos were painted again under the finger, 25 didn't fit.
+	vs = vs[:min(len(vs), ytRowMax)]
 	band := image.Rect(0, y-10, c.s.W, y+ytCardH+170)
 	ids := make([]string, len(vs))
 	for i, v := range vs {

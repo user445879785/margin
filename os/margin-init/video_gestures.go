@@ -344,8 +344,11 @@ func (c *console) videoGestureParts() []*ovPart {
 		step := previewStep(v.probe.duration)
 		pic := v.prev.pics[int(v.scrub/step)]
 		w, h := previewSize(v.probe)
-		if pic == nil { // not here yet: the nearest one that is, else an empty frame (no jumping box)
+		if pic == nil { // not here yet: the nearest one that is
 			pic = v.prev.near(int(v.scrub/step), 3)
+		}
+		if pic == nil {
+			h = 0 // none: just the time, a small picture to send at every frame
 		}
 		tr := c.videoTrack()
 		kx := tr.Min.X + int(float64(tr.Dx())*min(v.scrub/v.probe.duration, 1))

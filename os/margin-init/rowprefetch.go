@@ -21,6 +21,7 @@ type rowWholeCache struct {
 	gen   int
 	imgs  map[string]*image.RGBA
 	bytes int
+	tried map[string]bool // painted ahead already: one that didn't fit isn't painted again
 }
 
 // rowWhole is row r painted whole on a picture as wide as it (every cover, offset 0): kept
@@ -28,7 +29,7 @@ type rowWholeCache struct {
 func (c *console) rowWhole(r *hrow) *image.RGBA {
 	rc := &c.sc.whole
 	if rc.page != c.page || rc.gen != c.pageGen {
-		*rc = rowWholeCache{page: c.page, gen: c.pageGen, imgs: map[string]*image.RGBA{}}
+		*rc = rowWholeCache{page: c.page, gen: c.pageGen, imgs: map[string]*image.RGBA{}, tried: map[string]bool{}}
 	}
 	if img := rc.imgs[r.id]; img != nil && img.Rect.Min.Y == r.r.Min.Y && img.Rect.Dx() == r.contentW {
 		return img
@@ -64,6 +65,7 @@ func (c *console) rowRepainted(id string) {
 		rc.bytes -= len(img.Pix)
 		delete(rc.imgs, id)
 	}
+	delete(rc.tried, id)
 	if c.sc.cstrip.id == id {
 		c.sc.cstrip.id = ""
 	}
@@ -93,7 +95,7 @@ func (c *console) prefetchRows() {
 		time.AfterFunc(wait, func() {
 			drawMu.Lock()
 			defer drawMu.Unlock()
-			if c.page != pg || c.pageGen != gen || !c.screenOn || c.sc.wholeChain != chain {
+			if c.page != pg || c.pageGen != gen || !c.screenOn || c.sc.wholeChain != chain || c.mode == modeVideo {
 				return
 			}
 			if c.sc.drag || c.sc.cpuOn || c.sc.gpuOn || time.Since(c.lastInput) < 400*time.Millisecond {
@@ -110,7 +112,11 @@ func (c *console) prefetchRows() {
 				if !r.r.Overlaps(view) || !c.slidable(r) {
 					continue
 				}
-				if rc := c.sc.whole; rc.page == pg && rc.gen == gen && rc.imgs[r.id] != nil {
+				if rc := c.sc.whole; rc.page == pg && rc.gen == gen && (rc.imgs[r.id] != nil || rc.tried[r.id]) {
+					continue
+				}
+				if rc := &c.sc.whole; rc.page == pg && rc.gen == gen && rc.bytes+4*r.contentW*r.r.Dy() > rowWholeBudget {
+					rc.tried[r.id] = true // no room to keep it: painted when a finger slides it
 					continue
 				}
 				c.rowWhole(r)
