@@ -365,14 +365,17 @@ func (c *console) cpuRelease() {
 	at, v := sc.want, c.speed()
 	lo, hi := c.moveRange()
 	if !c.animOK() { // no motion: it stays where the finger left it, within its ends
+		if !sc.vert && sc.row.paged { // (the slides: on one of them)
+			at = c.rowRest(sc.row, at, v, lo, hi)
+		}
 		c.cpuSettle(int(math.Round(clampf(at, lo, hi))))
 		return
 	}
 	switch {
 	case !sc.vert && sc.row.snap > 0: // rows come to rest on a cover, as Books' shelves do
-		snap := float64(sc.row.snap)
-		to := clampf(math.Round((at+v*rowTau)/snap)*snap, lo, hi)
-		c.startMotion(easeTo(at, to, 0.28+0.12*math.Min(math.Abs(to-at)/1000, 1)))
+		to := c.rowRest(sc.row, at, v, lo, hi)
+		c.startMotion(springTo(at, v, to, rowSpring))
+		sc.goalRow, sc.goal = sc.row.id, int(to)
 	case at < lo || at > hi: // stretched past an end: back to it
 		edge := clampf(at, lo, hi)
 		c.startMotion(springBack(at-edge, edge))
@@ -389,7 +392,100 @@ func (c *console) startMotion(m func(t float64) (float64, bool)) {
 		sc.cpuOn, sc.mpage, sc.mgen, sc.shown = true, c.page, c.pageGen, math.MinInt
 	}
 	sc.motion, sc.motionT = m, time.Now()
+	sc.glide, sc.glideT = m, sc.motionT
 	c.kickFrames()
+}
+
+// rowRest is where row r, let go at at with speed v, comes to rest: on a cover. A paged one
+// (the slides) moves by exactly one, however hard it's flicked.
+func (c *console) rowRest(r *hrow, at, v, lo, hi float64) float64 {
+	snap := float64(r.snap)
+	if !r.paged {
+		return clampf(math.Round((at+v*rowTau)/snap)*snap, lo, hi)
+	}
+	k := math.Round(float64(c.sc.restX) / snap)
+	moved := at - float64(c.sc.from)
+	switch {
+	case v > flingMinSpeed || v > -flingMinSpeed && moved > snap/5:
+		k++
+	case v < -flingMinSpeed || moved < -snap/5:
+		k--
+	}
+	return clampf(k*snap, lo, hi)
+}
+
+const (
+	rowSpring = 13.0 // how briskly a row let go settles (1/s)
+	ownSpring = 9.0  // ...and one that moves by itself
+)
+
+// springTo goes from at, moving at v, to to: a critically damped spring that takes over the
+// finger's speed and never overshoots.
+func springTo(at, v, to, w float64) func(t float64) (float64, bool) {
+	a := at - to
+	if top := w * math.Abs(a); a < 0 {
+		v = clampf(v, 0, top)
+	} else {
+		v = clampf(v, -top, 0)
+	}
+	b := v + w*a
+	return func(t float64) (float64, bool) {
+		x := (a + b*t) * math.Exp(-w*t)
+		if math.Abs(x) < 0.5 || t > 1.5 || animScale <= 0 {
+			return to, true
+		}
+		return to + x, false
+	}
+}
+
+// rowGlide moves row r to offset to by itself. False if it can't be animated. Caller holds
+// drawMu.
+func (c *console) rowGlide(r *hrow, to int, w float64) bool {
+	sc := &c.sc
+	m := springTo(float64(c.rowOffset(r.id)), 0, float64(to), w)
+	switch {
+	case c.gpuScrolls():
+		if !c.gpuRowTo(r, c.rowOffset(r.id)) || !sc.stripOn {
+			c.gpuSettle()
+			return false
+		}
+		sc.vert, sc.row = false, r
+		c.gpuMotion(m, func(x int) bool { return c.gpuRowTo(r, x) })
+	case c.fastScrolls() && c.cpuStrip(r) != nil:
+		sc.vert, sc.row = false, r
+		c.startMotion(m)
+	default:
+		return false
+	}
+	sc.goalRow, sc.goal = r.id, to
+	return true
+}
+
+// catches: a finger landing now lands on something still visibly moving.
+func (c *console) catches() bool {
+	sc := &c.sc
+	if sc.glide == nil || !sc.cpuOn && !sc.gpuOn {
+		return false
+	}
+	t := time.Since(sc.glideT).Seconds()
+	a, _ := sc.glide(t)
+	b, _ := sc.glide(t + 0.15)
+	return math.Abs(b-a) > 10
+}
+
+// letGo: a finger that caught something moving lifted without moving it: what has a place to
+// rest goes on there, the rest stays. Caller holds drawMu.
+func (c *console) letGo() {
+	sc := &c.sc
+	if r := c.rowByID(sc.goalRow); r != nil && c.rowGlide(r, sc.goal, rowSpring) {
+		return
+	}
+	sc.goalRow = ""
+	if sc.gpuOn && sc.stretch != 0 {
+		c.gpuRelease()
+		return
+	}
+	c.gpuSettle()
 }
 
 // stopMotion: a finger catches a page or row in motion; it stays where it is. Caller holds
@@ -549,7 +645,7 @@ func (c *console) cpuDraw(p int, bar bool) {
 // frame. Caller holds drawMu.
 func (c *console) cpuSettle(p int) {
 	sc := &c.sc
-	sc.cpuOn, sc.motion = false, nil
+	sc.cpuOn, sc.motion, sc.glide, sc.goalRow = false, nil, nil, ""
 	if c.page == nil || sc.mpage != c.page || sc.mgen != c.pageGen {
 		return
 	}

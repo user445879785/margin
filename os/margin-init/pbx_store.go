@@ -112,7 +112,7 @@ func (p *pxPage) storeButton(cy int, url, id, setID string, busy string) {
 	ui.RoundRect(p.img, r, 32, bg)
 	cx := (r.Min.X + r.Max.X) / 2
 	if label == "" {
-		pxSpinner(p.img, cx, cy, 16, pxWhite)
+		p.spinner(cx, cy, 16, pxWhite)
 		return
 	}
 	apTextCenter(p.img, p.f.capSemi, cx, cy, fg, label)

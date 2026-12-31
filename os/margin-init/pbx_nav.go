@@ -421,7 +421,7 @@ func (c *console) pbMenuOver(p *page) *page {
 	ui.RoundRect(p.img, r, 28, rgb(0x262628))
 	pxRim(p.img, r, 28, 1, pxWhite, 0.14)
 	np := *p
-	np.rows, np.rowBtns, np.slots, np.buttons, np.tick, np.nearEnd = nil, nil, nil, nil, nil, nil
+	np.rows, np.rowBtns, np.slots, np.buttons, np.tick, np.nearEnd, np.spins = nil, nil, nil, nil, nil, nil, nil
 	np.acts, np.holds = map[string]func(){}, nil
 	for i, it := range m.items {
 		cx, cy := x+at[i].col*colW, y+pad+at[i].row*rh+rh/2
@@ -474,6 +474,9 @@ func (c *console) pbTicker() {
 			if c.page.tick != nil && c.page.tick() {
 				wait = 50 * time.Millisecond
 			}
+			if c.page != nil && c.spin() {
+				wait = min(wait, spinStep)
+			}
 			if p := c.page; p != nil && p.nearEnd != nil && p.img.Rect.Dy()-c.scroll0()-c.viewH() < 1500 {
 				p.nearEnd()
 			}
@@ -482,25 +485,37 @@ func (c *console) pbTicker() {
 	}
 }
 
+// pageTop is the page row under the status bar.
+func (c *console) pageTop() int {
+	if img, vh := c.page.img, c.viewH(); img.Rect.Dy() > vh {
+		return min(max(c.scrollY(), 0), img.Rect.Dy()-vh)
+	}
+	return 0
+}
+
 // pbBlit shows what was drawn again in r of the page. Caller holds drawMu.
 func (c *console) pbBlit(rs ...image.Rectangle) {
-	img, vh := c.page.img, c.viewH()
-	sy := 0
-	if img.Rect.Dy() > vh {
-		sy = min(max(c.scrollY(), 0), img.Rect.Dy()-vh)
-	}
-	any := false
 	for _, r := range rs {
-		c.pagePainted(r.Min.Y, r.Max.Y)
-		top, bot := max(r.Min.Y-sy, c.page.header), min(r.Max.Y-sy, vh-c.page.footer)
-		if top >= bot {
-			continue
-		}
-		c.s.blitRGBA(img.SubImage(image.Rect(0, top+sy, c.s.W, bot+sy)).(*image.RGBA), 0, c.barH+top)
-		any = true
+		c.pbBlitAt(image.Rect(0, r.Min.Y, c.s.W, r.Max.Y))
 	}
-	if any {
-		c.s.Flush()
+	c.s.Flush()
+}
+
+// pbBlitAt puts r of the page, drawn again, on the screen (the caller flushes). Caller holds
+// drawMu.
+func (c *console) pbBlitAt(r image.Rectangle) {
+	sy := c.pageTop()
+	c.pagePainted(r.Min.Y, r.Max.Y)
+	if c.disp != nil {
+		c.uploadStrip(r.Min.Y, r.Max.Y) // the GPU's picture of the page too, or a scroll shows the old one
+	}
+	if r.Min.Y >= c.page.header {
+		r = r.Intersect(image.Rect(0, sy+c.page.header, c.s.W, sy+c.viewH()-c.page.footer))
+	} else { // in the part that stays put
+		sy = 0
+	}
+	if !r.Empty() {
+		c.s.blitRGBA(c.page.img.SubImage(r).(*image.RGBA), r.Min.X, c.barH+r.Min.Y-sy)
 	}
 }
 

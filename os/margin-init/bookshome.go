@@ -498,7 +498,7 @@ func (c *console) paintArrived() {
 			}
 		}
 		if hit {
-			c.rowRepainted(r.id)
+			c.rowRepainted(r.id, arrived)
 			r.paint(c.page.img)
 			c.pagePainted(r.r.Min.Y, r.r.Max.Y)
 			painted = append(painted, r.r)

@@ -334,9 +334,10 @@ func TestPlayboxLive(t *testing.T) {
 	if os.Getenv("MARGIN_LIVE") == "" {
 		t.Skip("asks the internet")
 	}
+	real := webClient // Margin's own, as on the tablet
 	c := playboxScreens(t)
-	real := &http.Client{Timeout: 40 * time.Second}
-	webClient = func() *http.Client { return real }
+	webClient = real
+	addons.list = []installedAddon{{Base: "https://torrentio.strem.fun", Manifest: addonManifest{ID: "t", Name: "Torrentio", Resources: []addonResource{{Name: "stream"}}, Types: []string{"movie", "series"}}}}
 	drawMu.Lock()
 	defer drawMu.Unlock()
 	homeLoads, backgroundRedraws = true, true
@@ -351,6 +352,7 @@ func TestPlayboxLive(t *testing.T) {
 	look(t, c, "live-home-2", 1200)
 	c.pbShow(metaItem{ID: "tt4154796", Type: "movie", Name: "Avengers: Endgame"})
 	pause(22 * time.Second)
+	t.Logf("%d sources, %d loading, trouble %v", len(c.pb.sel.playable()), c.pb.sel.loading, c.pb.sel.errs)
 	look(t, c, "live-film", 0)
 	look(t, c, "live-film-2", 1000)
 	look(t, c, "live-film-3", 2200)

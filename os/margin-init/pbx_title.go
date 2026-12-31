@@ -445,13 +445,19 @@ func (c *console) pbLoadSources(d *pbDetail, id string) {
 	}
 	for _, a := range asks {
 		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
 			var streams []*addonStream
 			var subs []addonSubtitle
 			var err error
 			if a.streams {
+				asking.Add(1)
 				streams, err = fetchStreams(ctx, a.base, typ, id)
+				if err != nil && !answered(err) && ctx.Err() == nil { // the network, not the add-on: once more
+					time.Sleep(time.Second)
+					streams, err = fetchStreams(ctx, a.base, typ, id)
+				}
+				asking.Add(-1)
 				for _, s := range streams {
 					s.Addon = a.name
 				}

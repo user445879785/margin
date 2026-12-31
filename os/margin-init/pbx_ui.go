@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"golang.org/x/image/font"
 
@@ -362,7 +363,7 @@ func pxArt(img *image.RGBA, r image.Rectangle, rad int, bg color.RGBA, urls ...s
 func (cc *coverCache) missing(url string) bool {
 	cc.mu.Lock()
 	defer cc.mu.Unlock()
-	if cc.failed[url] != nil {
+	if f := cc.failed[url]; f != nil && f.gone { // a slow network isn't "no picture": it's asked for again
 		return true
 	}
 	if cc.tell == nil || len(cc.tell) > 500 {
@@ -449,10 +450,13 @@ func pxPlay(img *image.RGBA, cx, cy, r int, c color.RGBA) {
 }
 
 // pxSpinner: loading.
-func pxSpinner(img *image.RGBA, cx, cy, r int, c color.RGBA) {
+func pxSpinner(img *image.RGBA, cx, cy, r int, c color.RGBA) { pxSpinnerAt(img, cx, cy, r, c, 7) }
+
+// pxSpinnerAt: spoke lit is the brightest, the ones before it fade.
+func pxSpinnerAt(img *image.RGBA, cx, cy, r int, c color.RGBA, lit int) {
 	for i := range 8 {
 		t := float64(i) * math.Pi / 4
-		k := 0.25 + 0.75*float64(i)/7
+		k := 0.25 + 0.75*float64((i+15-lit)%8)/7
 		for s := 0.55; s <= 1; s += 0.08 {
 			ui.Circle(img, cx+int(float64(r)*s*math.Sin(t)), cy-int(float64(r)*s*math.Cos(t)), max(r/9, 2), blend(img.RGBAAt(cx, cy), c, k))
 		}
@@ -549,9 +553,50 @@ func (p *pxPage) empty(icon, title, text, action string, fn func()) {
 	}
 }
 
+// spinner shows something loading, turning for as long as the page is on screen (pbTicker).
+func (p *pxPage) spinner(cx, cy, r int, c color.RGBA) {
+	at := image.Rect(cx-r-6, cy-r-6, cx+r+7, cy+r+7).Intersect(p.img.Rect)
+	p.spins = append(p.spins, pageSpin{at: at, cx: cx, cy: cy, r: r, col: c, under: cloneRGBA(p.img.SubImage(at).(*image.RGBA))})
+	pxSpinnerAt(p.img, cx, cy, r, c, spinPhase())
+}
+
+type pageSpin struct {
+	at        image.Rectangle
+	cx, cy, r int
+	col       color.RGBA
+	under     *image.RGBA // the page behind it
+}
+
+const spinStep = 90 * time.Millisecond
+
+func spinPhase() int { return int(time.Now().UnixMilli()/spinStep.Milliseconds()) % 8 }
+
+// spin turns the page's loading wheels that are in view. Caller holds drawMu.
+func (c *console) spin() bool {
+	if len(c.page.spins) == 0 {
+		return false
+	}
+	sy := c.pageTop()
+	view := image.Rect(0, sy+c.page.header, c.s.W, sy+c.viewH())
+	any := false
+	for _, s := range c.page.spins {
+		if !s.at.Overlaps(view) && s.at.Min.Y >= c.page.header {
+			continue
+		}
+		pxCopy(c.page.img, s.under, s.at.Min)
+		pxSpinnerAt(c.page.img, s.cx, s.cy, s.r, s.col, spinPhase())
+		c.pbBlitAt(s.at)
+		any = true
+	}
+	if any {
+		c.s.Flush()
+	}
+	return any
+}
+
 func (p *pxPage) loading(h int) {
 	p.need(h)
-	pxSpinner(p.img, p.w/2, p.y+h/2, 26, pxWhite)
+	p.spinner(p.w/2, p.y+h/2, 26, pxWhite)
 	p.y += h
 }
 
@@ -665,13 +710,23 @@ func (p *pxPage) row(id string, h, gap int, cells []pxCell, snap int) {
 		}
 		pg.setRowButtons(id, btns)
 	}
+	if c.sc.goalRow == id { // drawn again on its way somewhere: it's there
+		c.sc.x[id], c.sc.goalRow = c.sc.goal, ""
+	}
 	if off := c.rowOffset(id); off > max(contentW-p.w, 0) { // the row got shorter
 		c.sc.x[id] = max(contentW-p.w, 0)
 	}
 	paint(p.img)
 	p.addRow(id, band, contentW, paint)
 	r := &p.rows[len(p.rows)-1]
-	r.covers, r.snap = urls, snap
+	r.covers, r.snap, r.spots = urls, snap, map[string][]image.Rectangle{}
+	for i, cl := range cells {
+		for _, u := range cl.urls {
+			if u != "" {
+				r.spots[u] = append(r.spots[u], image.Rect(xs[i], band.Min.Y, xs[i]+cl.w, band.Max.Y))
+			}
+		}
+	}
 	p.y += h
 }
 

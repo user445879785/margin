@@ -60,6 +60,7 @@ type page struct {
 	holds   map[string]func()   // ...and holding a finger on them
 	tick    func() bool         // moves what moves by itself (pbTicker); true: often
 	nearEnd func()              // scrolled near its end: asks for more
+	spins   []pageSpin          // the loading wheels on it (pbx_ui.go)
 }
 
 // coverSlot is where a picture still loading goes on a page: when it arrives it's copied

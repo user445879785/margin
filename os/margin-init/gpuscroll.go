@@ -122,7 +122,21 @@ func (c *console) scrollQuads(sy int, bar bool) []quad {
 	img, vh, hh, w, fh := c.page.img, c.viewH(), c.page.header, c.s.W, c.page.footer
 	// From the rail on (page.left): the screen under the overlay keeps the rail where
 	// blitPage drew it, so it stays put while the page moves (it moved along before).
-	q := []quad{pageQuad(frect{c.page.left, c.barH + hh, w, c.barH + vh - fh}, sy+hh)}
+	y0, y1, st := c.barH+hh, c.barH+vh-fh, 0
+	if c.sc.vert {
+		st = min(max(c.sc.stretch, y0-y1), y1-y0)
+	}
+	var q []quad
+	switch { // past an end: the page's background in the gap
+	case st < 0:
+		b := img.RGBAAt(c.page.left+1, hh)
+		q = []quad{c.colourQuad(frect{c.page.left, y0, w, y0 - st}, b.R, b.G, b.B), pageQuad(frect{c.page.left, y0 - st, w, y1}, sy+hh)}
+	case st > 0:
+		b := img.RGBAAt(c.page.left+1, img.Rect.Dy()-fh-1)
+		q = []quad{pageQuad(frect{c.page.left, y0, w, y1 - st}, sy+hh+st), c.colourQuad(frect{c.page.left, y1 - st, w, y1}, b.R, b.G, b.B)}
+	default:
+		q = []quad{pageQuad(frect{c.page.left, y0, w, y1}, sy+hh)}
+	}
 	if fh > 0 { // the fixed footer, from the page's last rows
 		q = append(q, pageQuad(frect{0, c.barH + vh - fh, w, c.barH + vh}, img.Rect.Dy()-fh))
 	}
@@ -143,9 +157,7 @@ func (c *console) gpuOverlay(bar bool) []quad {
 	q := c.scrollQuads(sy, bar)
 	if c.sc.stripOn {
 		if r := c.rowByID(c.sc.strip); r != nil {
-			if sq, ok := c.stripQuad(r, sy); ok {
-				q = append(q, sq)
-			}
+			q = append(q, c.stripQuads(r, sy)...)
 		}
 	}
 	return q
@@ -163,18 +175,34 @@ func (c *console) rowByID(id string) *hrow {
 	return nil
 }
 
-// stripQuad shows row r from its strip, at its offset, where it is on screen at scroll sy.
-func (c *console) stripQuad(r *hrow, sy int) (quad, bool) {
+// stripQuads show row r from its strip, at its offset, where it is on screen at scroll sy;
+// past its ends, its background.
+func (c *console) stripQuads(r *hrow, sy int) []quad {
 	vis := r.r.Intersect(image.Rect(0, sy+c.page.header, c.s.W, sy+c.viewH()))
 	if vis.Empty() {
-		return quad{}, false
+		return nil
 	}
 	off := c.rowOffset(r.id)
+	if !c.sc.vert {
+		off += c.sc.stretch
+	}
 	y0 := c.barH + vis.Min.Y - sy
-	return quad{kind: gpuStrip,
-		x0: 0, y0: float32(y0), x1: float32(c.s.W), y1: float32(y0 + vis.Dy()),
-		u0: float32(off), v0: float32(vis.Min.Y - r.r.Min.Y), u1: float32(off + c.s.W), v1: float32(vis.Max.Y - r.r.Min.Y),
-		mul: 1}, true
+	x0, x1 := min(max(-off, 0), c.s.W), max(min(r.contentW-off, c.s.W), 0)
+	b := c.page.img.RGBAAt(r.r.Min.X+1, r.r.Min.Y+1)
+	var q []quad
+	if x0 > 0 {
+		q = append(q, c.colourQuad(frect{0, y0, x0, y0 + vis.Dy()}, b.R, b.G, b.B))
+	}
+	if x1 < c.s.W {
+		q = append(q, c.colourQuad(frect{x1, y0, c.s.W, y0 + vis.Dy()}, b.R, b.G, b.B))
+	}
+	if x0 >= x1 {
+		return q
+	}
+	return append(q, quad{kind: gpuStrip,
+		x0: float32(x0), y0: float32(y0), x1: float32(x1), y1: float32(y0 + vis.Dy()),
+		u0: float32(off + x0), v0: float32(vis.Min.Y - r.r.Min.Y), u1: float32(off + x1), v1: float32(vis.Max.Y - r.r.Min.Y),
+		mul: 1})
 }
 
 // ensureStrip puts row r on the GPU drawn whole (every cover), once per drawing of the page.
@@ -206,15 +234,31 @@ func (c *console) ensureStrip(r *hrow) bool {
 	return true
 }
 
-// gpuScrollTo shows the page at y, under the finger or flinging. Caller holds drawMu.
+// gpuScrollTo shows the page at y, under the finger or flinging; past an end, stretched.
+// Caller holds drawMu.
 func (c *console) gpuScrollTo(y int) bool {
-	y = min(max(y, 0), max(c.page.img.Rect.Dy()-c.viewH(), 0))
-	if !c.ensureRows(c.visible(y)) || !c.ensureFooter() {
+	in := min(max(y, 0), max(c.page.img.Rect.Dy()-c.viewH(), 0))
+	if !c.ensureRows(c.visible(in)) || !c.ensureFooter() {
 		return false
 	}
-	c.sc.y[c.mode] = y
+	down := in > c.scrollY()
+	c.sc.y[c.mode], c.sc.stretch, c.sc.vert = in, y-in, true
 	c.sc.gpuOn = true
 	c.disp.overlay(c.gpuOverlay(true))
+	// The next slice ahead, one a frame, before it's needed.
+	y0, y1 := c.visible(in)
+	for k := 1; k <= 3; k++ {
+		at := y1 + k*pageSlice - 1
+		if !down {
+			at = y0 - k*pageSlice
+		}
+		if at < 0 || at >= c.page.img.Rect.Dy() {
+			break
+		}
+		if !slices.Contains(c.sc.resident, at/pageSlice) {
+			return c.ensureRows(at, at+1)
+		}
+	}
 	return true
 }
 
@@ -225,8 +269,11 @@ func (c *console) gpuRowTo(r *hrow, off int) bool {
 	if !c.ensureRows(c.visible(c.scrollY())) || !c.ensureFooter() {
 		return false
 	}
+	in := min(max(off, 0), max(r.contentW-r.r.Dx(), 0))
+	c.sc.stretch = off - in
+	off = in
 	if c.ensureStrip(r) {
-		c.sc.x[r.id] = off
+		c.sc.x[r.id], c.sc.vert = off, false
 		c.sc.stripOn, c.sc.gpuOn = true, true
 		c.disp.overlay(c.gpuOverlay(false))
 		return true
@@ -256,6 +303,10 @@ func (c *console) gpuSettle() {
 	}
 	c.sc.gpuOn = false
 	c.sc.fling++
+	c.sc.stretch, c.sc.glide, c.sc.goalRow = 0, nil, ""
+	if c.sc.stripStale {
+		defer func() { c.sc.stripStale, c.sc.strip = false, "" }()
+	}
 	if c.disp == nil || c.page == nil {
 		c.sc.stripOn = false
 		return
@@ -279,6 +330,7 @@ func (c *console) endGPUScroll() {
 		return
 	}
 	c.sc.gpuOn, c.sc.stripOn = false, false
+	c.sc.stretch, c.sc.glide = 0, nil
 	c.sc.fling++
 	if c.disp != nil {
 		c.disp.overlayOff()
@@ -308,55 +360,67 @@ func (c *console) speed() float64 {
 	return float64(b.y-a.y) / dt
 }
 
-// gpuRelease ends a GPU drag, up and down or sideways: fling, or settle. Caller holds drawMu.
+// gpuRelease ends a GPU drag, up and down or sideways: fling, spring back from past an end,
+// rest on a cover, or stop. Caller holds drawMu.
 func (c *console) gpuRelease() {
+	sc := &c.sc
 	v := c.speed()
-	if math.Abs(v) < flingMinSpeed || (!c.sc.vert && !c.sc.stripOn) {
+	if !sc.vert && !sc.stripOn {
 		c.gpuSettle()
 		return
 	}
-	c.sc.fling++
-	gen, m, p := c.sc.fling, c.mode, c.page
-	if c.sc.vert {
-		bottom := float64(max(p.img.Rect.Dy()-c.viewH(), 0))
-		go c.fling(gen, m, p, float64(c.scrollY()), v, bottom, c.gpuScrollTo)
-		return
+	lo, hi := 0.0, float64(max(c.page.img.Rect.Dy()-c.viewH(), 0))
+	in, move := c.scrollY(), c.gpuScrollTo
+	var r *hrow
+	if !sc.vert {
+		if r = c.rowByID(sc.strip); r == nil {
+			c.gpuSettle()
+			return
+		}
+		in, hi = c.rowOffset(r.id), float64(max(r.contentW-r.r.Dx(), 0))
+		move = func(x int) bool { return c.gpuRowTo(r, x) }
 	}
-	r := c.sc.row
-	id := r.id
-	end := float64(max(r.contentW-r.r.Dx(), 0))
-	go c.fling(gen, m, p, float64(c.rowOffset(id)), v, end, func(off int) bool {
-		c.sc.x[id] = off
-		c.disp.overlay(c.gpuOverlay(false))
-		return true
-	})
+	at := float64(in + sc.stretch)
+	switch {
+	case r != nil && r.snap > 0:
+		to := c.rowRest(r, at, v, lo, hi)
+		c.gpuMotion(springTo(at, v, to, rowSpring), move)
+		sc.goalRow, sc.goal = r.id, int(to)
+	case sc.stretch != 0:
+		c.gpuMotion(springBack(float64(sc.stretch), float64(in)), move)
+	case math.Abs(v) >= flingMinSpeed:
+		c.gpuMotion(flingMotion(at, v, lo, hi), move)
+	default:
+		c.gpuSettle()
+	}
 }
 
-// fling keeps the page (or a row) moving after the finger lifts, slowing down, from at
-// v pixels a second, between 0 and end; move shows each position (the GPU paces it: the
-// overlay waits for the panel). A touch, a redraw or another screen stops it.
-func (c *console) fling(gen int, m mode, p *page, at, v, end float64, move func(int) bool) {
-	start := time.Now()
-	for {
-		time.Sleep(8 * time.Millisecond)
-		drawMu.Lock()
-		if c.sc.fling != gen || c.mode != m || c.page != p || c.disp == nil {
+// gpuMotion moves the page (or a row) by itself: move shows each position (the GPU paces it:
+// the overlay waits for the panel). A touch, a redraw or another screen stops it. Caller
+// holds drawMu.
+func (c *console) gpuMotion(at func(t float64) (float64, bool), move func(int) bool) {
+	c.sc.fling++
+	gen, m, p, start := c.sc.fling, c.mode, c.page, time.Now()
+	c.sc.glide, c.sc.glideT = at, start
+	go func() {
+		for {
+			time.Sleep(8 * time.Millisecond)
+			drawMu.Lock()
+			if c.sc.fling != gen || c.mode != m || c.page != p || c.disp == nil {
+				drawMu.Unlock()
+				return
+			}
+			x, done := at(time.Since(start).Seconds())
+			if !move(int(math.Round(x))) || done {
+				c.gpuSettle()
+				done = true
+			}
 			drawMu.Unlock()
-			return
+			if done {
+				return
+			}
 		}
-		t := time.Since(start).Seconds()
-		x := at + v*flingTau*(1-math.Exp(-t/flingTau))
-		done := math.Abs(v*math.Exp(-t/flingTau)) < flingStop || x <= 0 || x >= end
-		x = math.Min(math.Max(x, 0), end)
-		if !move(int(x)) || done {
-			c.gpuSettle()
-			done = true
-		}
-		drawMu.Unlock()
-		if done {
-			return
-		}
-	}
+	}()
 }
 
 // prefetchPage sends the page's slices around the screen to the GPU a moment after it's

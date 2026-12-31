@@ -1661,6 +1661,25 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       2 MB from speed.cloudflare.com every 20 s while the screen is on, ~360 MB an hour; "DL –" on a
       failure; strip 640 px). First speedtest on the old build: 6.9 down / 7.5 up Mbit/s, ping 148 ms
       (BCM4330: 2.4 GHz, one antenna). **Not verified on the tablet.**
+- [x] **Playbox: one swipe one film, wheels that turn, sources and pictures that arrive (2026-12-31;
+      user: "if I do one swipe sometimes they jump ahead and sometimes at the beginning... low
+      quality, they don't load... no sources were found... the wheel is not turning").**
+      - `hrow.paged` (the slides): `rowRest` moves by one from where the row *rested* (or was gliding
+        to: `sc.goal`), however hard the flick. The GPU path used to ignore `snap` altogether: rows
+        now rest on a cover there too. Left alone the slides advance by one and stay at the last.
+      - GPU scrolling has the processor path's motion: `gpuMotion` runs `flingMotion`, `springBack`,
+        `springTo`; `sc.stretch` is how far past an end it's pulled. Slices are 256 rows (16 kept),
+        the next ones sent ahead, one a frame.
+      - A finger that stops something moving isn't a tap (`sc.caught`); `letGo` sends a row on.
+      - Animations: `spring` starts softly, `animClock` never skips after a slow frame.
+      - `p.spinner` registers a wheel (`page.spins`), `pbTicker` turns those in view. Never draw a
+        bare `pxSpinner` on a page: it's a still picture.
+      - `webClient` goes straight out over Wi-Fi (Margin's proxy only when a PC gives the internet):
+        through the proxy big answers crawled at ~0.1 MB/s, so 1 MB pictures and 250 KB source lists
+        could run out of time. Add-ons get 60 s and a second try; pictures wait for them.
+      - `covers.missing` is only true for a picture that's really gone: a slow one is asked for again
+        instead of a small poster being blown up in its place.
+      - `update` downloads straight first, restarts a stalled download, and its percentage fits the size.
 - [x] **Playbox rebuilt after the iPhone app (2026-12-31, pbx_*.go; user: "rebuild the Margin OS app Playbox
       exactly with the new iOS update ... I want exact replica").** Every page follows Playbox 1.0.106's
       Swift views; when the iPhone app changes, compare them file by file. Pills: Home, Search, Lists,

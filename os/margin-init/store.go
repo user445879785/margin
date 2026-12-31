@@ -70,13 +70,23 @@ type storeState struct {
 // webClient talks to the internet through margin-init's proxy. Tests replace it.
 var webClient = sync.OnceValue(func() *http.Client {
 	return &http.Client{Timeout: 10 * time.Minute, Transport: &http.Transport{
-		Proxy:                 http.ProxyURL(&url.URL{Scheme: "http", Host: proxyAddr}),
+		// Straight over Wi-Fi, unless a PC gives the internet: through Margin's own proxy big
+		// answers crawl (0.1 MB/s against 3-4), so pictures and add-ons ran out of time.
+		Proxy:                 webProxy,
+		DialContext:           dialContext,
 		TLSClientConfig:       &tls.Config{RootCAs: alpineRoots()},
 		TLSHandshakeTimeout:   20 * time.Second,
 		ResponseHeaderTimeout: 60 * time.Second,
-		MaxIdleConnsPerHost:   4,
+		MaxIdleConnsPerHost:   6,
 	}}
 })
+
+func webProxy(*http.Request) (*url.URL, error) {
+	if proxyAddr != "" && pcTunnelUp() {
+		return &url.URL{Scheme: "http", Host: proxyAddr}, nil
+	}
+	return nil, nil
+}
 
 // alpineRoots is Alpine's certificate bundle, or nil (Go's default search) without it.
 func alpineRoots() *x509.CertPool {

@@ -50,7 +50,7 @@ func TestRowsPaintedAhead(t *testing.T) {
 		t.Fatalf("the first slide painted the row again (%d paints)", paints-before)
 	}
 	ahead := append([]byte(nil), st.s.buf...)
-	c.rowRepainted("row") // as when a cover arrives: painted afresh
+	c.rowRepainted("row", nil) // as when a cover arrives: painted afresh
 	st = c.cpuStrip(r)
 	if paints != before+1 {
 		t.Fatalf("a repainted row wasn't painted again (%d paints)", paints-before)

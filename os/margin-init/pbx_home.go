@@ -405,6 +405,7 @@ func (p *pxPage) slides(titles []metaItem) {
 	pitch := w + slideGap
 	p.row(id, slideH, slideGap, cells, pitch)
 	row := len(p.rows) - 1
+	p.rows[row].paged = true
 	dots := image.Rect(0, p.y+8, p.w, p.y+34)
 	n := len(titles)
 	drawn := -1
@@ -437,11 +438,12 @@ func (p *pxPage) slides(titles []metaItem) {
 			return false
 		}
 		c.pb.slideAt = time.Now()
-		to := (at() + 1) % n * pitch
+		if at() == n-1 {
+			return false // the last one stays: running back through them all looked broken
+		}
+		to := (at() + 1) * pitch
 		r := &c.page.rows[row]
-		if c.animOK() && c.fastScrolls() && c.cpuStrip(r) != nil {
-			c.sc.vert, c.sc.row = false, r
-			c.startMotion(easeTo(float64(c.rowOffset(id)), float64(to), 0.4))
+		if c.animOK() && c.rowGlide(r, to, ownSpring) {
 			return false
 		}
 		c.sc.x[id] = to

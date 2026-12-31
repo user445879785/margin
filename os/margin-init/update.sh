@@ -56,14 +56,15 @@ else
 		die "$SRC has changes that aren't on GitHub (fixes from the Claude tab). Publish them from the Claude tab first, or: update --local (build them as they are), update --force (download over them)"
 	fi
 	say "getting the latest code"
-	# fetch tries a few times, through margin-init's proxy and then straight out: a connection to
-	# GitHub can drop for a minute after Wi-Fi joins, or on one route and not the other.
+	# fetch tries a few times, straight out and then through margin-init's proxy (a PC's
+	# internet; over Wi-Fi it's 30 times slower): a connection to GitHub can drop for a minute
+	# after Wi-Fi joins, or on one route and not the other. One that stalls is started again.
 	fetch() {
 		for i in 1 2 3 4 5; do
-			curl -fsSL "$@" && return 0
-			curl -fsSL --noproxy '*' "$@" && return 0
+			curl -fsSL --connect-timeout 10 --speed-limit 2000 --speed-time 12 --noproxy '*' "$@" && return 0
+			curl -fsSL --connect-timeout 10 --speed-limit 2000 --speed-time 12 "$@" && return 0
 			# no DNS on this Wi-Fi: ask for the address over HTTPS (1.1.1.1, by its address)
-			curl -fsSL --noproxy '*' --doh-url https://1.1.1.1/dns-query "$@" && return 0
+			curl -fsSL --connect-timeout 10 --speed-limit 2000 --speed-time 12 --noproxy '*' --doh-url https://1.1.1.1/dns-query "$@" && return 0
 			echo "    retrying ($i)..." >&2; sleep 3
 		done
 		return 1
@@ -75,7 +76,7 @@ else
 	dl=$!
 	while kill -0 $dl 2>/dev/null; do
 		kb=$(($(stat -c %s /tmp/margin-src.tgz 2>/dev/null || echo 0) / 1024))
-		p=$((kb / 400)); [ $p -gt 14 ] && p=14 # size isn't known ahead: fills to 14%
+		p=$((kb / 200)); [ $p -gt 14 ] && p=14 # GitHub doesn't say the size (about 2.8 MB)
 		bar $p "downloading the code: $kb KB"
 		sleep 0.3
 	done

@@ -21,8 +21,8 @@ import (
 var animScale = 1.0 // tests set 0: no frames, straight to the end
 
 const (
-	durPush      = 330 * time.Millisecond
-	durPushQuick = 200 * time.Millisecond // Playbox's pages
+	durPush      = 380 * time.Millisecond
+	durPushQuick = 300 * time.Millisecond // Playbox's pages
 	durSheet     = 300 * time.Millisecond
 	durGlide     = 110 * time.Millisecond
 	durOpen      = 420 * time.Millisecond
@@ -39,15 +39,38 @@ func (c *console) animOK() bool {
 	return animScale > 0 && c.cfg.Animations && c.screenOn && c.s.rot == Rot90 && c.s.bpp == 32
 }
 
-// spring is iOS's ease-out: quick start, soft landing.
-func spring(t float64) float64 { u := 1 - t; return 1 - u*u*u }
+// spring is iOS's: it gathers speed, then lands softly (a critically damped spring). A plain
+// ease-out starts at full speed, which reads as a jump on a screen this size.
+func spring(t float64) float64 {
+	const k = 8.0
+	return (1 - (1+k*t)*math.Exp(-k*t)) / (1 - (1+k)*math.Exp(-k))
+}
+
+// animClock is an animation's own time: a frame that took long moves it on by a little only, so
+// the picture never leaps over the part nobody saw.
+type animClock struct {
+	last time.Time
+	at   time.Duration
+}
+
+const animHitch = 50 * time.Millisecond
+
+func (k *animClock) tick() time.Duration {
+	now := time.Now()
+	if !k.last.IsZero() {
+		k.at += min(now.Sub(k.last), animHitch)
+	}
+	k.last = now
+	return k.at
+}
 
 // frames runs draw(t) for t in (0, 1) over d, one frame per vertical blank, then stops.
 func (c *console) frames(d time.Duration, draw func(t float64)) {
 	d = time.Duration(float64(d) * animScale)
-	start := time.Now()
+	var clock animClock
+	clock.tick()
 	for {
-		t := float64(time.Since(start)) / float64(d)
+		t := float64(clock.tick()) / float64(d)
 		if d <= 0 || t >= 1 {
 			return
 		}

@@ -78,7 +78,7 @@ func TestGPUScrollFollowsFinger(t *testing.T) {
 		}
 		shows(t, c, g, fmt.Sprint("dragging to ", y))
 	}
-	if g.uploads > 3 || g.partial != 0 || g.maxSlices > pageResident {
+	if g.uploads > 16 || g.partial != 0 || g.maxSlices > pageResident {
 		t.Fatalf("%d slices sent (%d in part), %d on the GPU at once", g.uploads, g.partial, g.maxSlices)
 	}
 	time.Sleep(100 * time.Millisecond) // the finger rests: no fling
@@ -256,6 +256,12 @@ func TestGPUScrollWholePage(t *testing.T) {
 	c.pageTouch(TouchPoint{Down: true, X: 600, Y: 1800})
 	for _, y := range []int{1700, 1000, 300, -300, -900, -1300, -500, 400, 1500} {
 		c.pageTouch(TouchPoint{Moved: true, X: 600, Y: y})
+		if c.sc.stretch != 0 { // past the end the page stretches: only the screen can tell
+			if end := 4000 - c.viewH(); c.scrollY() != 0 && c.scrollY() != end {
+				t.Fatalf("finger at %d: stretched at %d, not at an end", y, c.scrollY())
+			}
+			continue
+		}
 		shows(t, c, g, fmt.Sprint("finger at ", y))
 	}
 	if g.partial != 0 || g.maxSlices > pageResident {

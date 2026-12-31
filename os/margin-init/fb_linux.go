@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -134,6 +135,10 @@ var vsyncBroken bool
 // waitVsync waits for the panel's next vertical blank, so an animation frame lands whole.
 // Drivers without FBIO_WAITFORVSYNC say so once; frames are then paced by the clock.
 func waitVsync(s *Screen) bool {
+	if s.dev != s.fbDev { // the GPU shows the screen: showing a frame waited for the panel already
+		time.Sleep(time.Millisecond) // touches get in between frames
+		return true
+	}
 	f, ok := s.fbDev.(*os.File)
 	if !ok || vsyncBroken {
 		return false

@@ -35,21 +35,10 @@ func (c *console) rowWhole(r *hrow) *image.RGBA {
 		return img
 	}
 	img := image.NewRGBA(image.Rect(0, r.r.Min.Y, r.contentW, r.r.Max.Y))
-	saved, had := c.sc.x[r.id]
-	c.sc.x[r.id] = 0
 	// The paint sets the row's buttons for the offset it paints at (0): keep the ones for where
 	// the row really is, or taps land where the covers were before the row moved (2026-12-05,
 	// user: "clicking on a video is not clicking it, the range is offset").
-	btns, hadBtns := c.page.rowBtns[r.id]
-	r.paint(img)
-	if hadBtns {
-		c.page.rowBtns[r.id] = btns
-	}
-	if had {
-		c.sc.x[r.id] = saved
-	} else {
-		delete(c.sc.x, r.id)
-	}
+	c.paintAtStart(r, func() { r.paint(img) })
 	if n := len(img.Pix); rc.bytes+n <= rowWholeBudget {
 		rc.imgs[r.id] = img
 		rc.bytes += n
@@ -59,9 +48,9 @@ func (c *console) rowWhole(r *hrow) *image.RGBA {
 
 // rowRepainted: row id changed (a cover arrived): what was kept of it whole is stale.
 // Caller holds drawMu.
-func (c *console) rowRepainted(id string) {
+func (c *console) rowRepainted(id string, arrived map[string]bool) {
 	rc := &c.sc.whole
-	if img := rc.imgs[id]; img != nil {
+	if img := rc.imgs[id]; img != nil && !c.rowPatched(id, img, arrived) {
 		rc.bytes -= len(img.Pix)
 		delete(rc.imgs, id)
 	}
@@ -69,8 +58,49 @@ func (c *console) rowRepainted(id string) {
 	if c.sc.cstrip.id == id {
 		c.sc.cstrip.id = ""
 	}
-	if c.sc.strip == id && !c.sc.stripOn {
-		c.sc.strip = ""
+	if c.sc.strip == id {
+		if c.sc.stripOn { // on screen, sliding: sent again once it rests
+			c.sc.stripStale = true
+		} else {
+			c.sc.strip = ""
+		}
+	}
+}
+
+// rowPatched draws only the covers that arrived again in img, the kept picture of row id whole:
+// the slides are 11,000 pixels wide, and drawing them all for each one held everything up.
+// Caller holds drawMu.
+func (c *console) rowPatched(id string, img *image.RGBA, arrived map[string]bool) bool {
+	r := c.rowByID(id)
+	if r == nil || r.spots == nil || c.sc.whole.page != c.page || c.sc.whole.gen != c.pageGen || img.Rect.Min.Y != r.r.Min.Y || img.Rect.Dx() != r.contentW {
+		return false
+	}
+	c.paintAtStart(r, func() {
+		for u := range arrived {
+			for _, at := range r.spots[u] {
+				if at = at.Intersect(img.Rect); !at.Empty() {
+					r.paint(img.SubImage(at).(*image.RGBA))
+				}
+			}
+		}
+	})
+	return true
+}
+
+// paintAtStart runs paint with row r at offset 0, its buttons left as they are where the row
+// really is. Caller holds drawMu.
+func (c *console) paintAtStart(r *hrow, paint func()) {
+	saved, had := c.sc.x[r.id]
+	c.sc.x[r.id] = 0
+	btns, hadBtns := c.page.rowBtns[r.id]
+	paint()
+	if hadBtns {
+		c.page.rowBtns[r.id] = btns
+	}
+	if had {
+		c.sc.x[r.id] = saved
+	} else {
+		delete(c.sc.x, r.id)
 	}
 }
 
@@ -123,7 +153,17 @@ func (c *console) prefetchRows() {
 				step(60 * time.Millisecond) // the next one, after touches have had a turn
 				return
 			}
-			// All the rows on screen are ready; a scroll that stops starts this again.
+			// All the rows on screen are ready; a scroll that stops starts this again. The
+			// slides are sent (or turned) now too: that's too much to do under a finger.
+			for i := range c.page.rows {
+				if r := &c.page.rows[i]; r.paged && r.r.Overlaps(view) && c.slidable(r) {
+					if c.gpuScrolls() {
+						c.ensureStrip(r)
+					} else if c.fastScrolls() {
+						c.cpuStrip(r)
+					}
+				}
+			}
 		})
 	}
 	step(400 * time.Millisecond)

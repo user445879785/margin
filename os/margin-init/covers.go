@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
@@ -79,7 +80,7 @@ const (
 )
 
 // coverRetryBase is the wait after a cover's first failure; it doubles after each (to 15 min).
-var coverRetryBase = time.Minute
+var coverRetryBase = 10 * time.Second
 
 func coverRetry(n int) time.Duration {
 	d := coverRetryBase
@@ -90,6 +91,11 @@ func coverRetry(n int) time.Duration {
 }
 
 var covers = newCoverCache()
+
+var (
+	asking   atomic.Int32             // add-ons being asked for a film's sources
+	decoding = make(chan struct{}, 1) // the picture being decoded
+)
 
 func newCoverCache() *coverCache {
 	return &coverCache{imgs: map[coverKey]*list.Element{}, lru: list.New(), pending: map[coverKey]bool{},
@@ -330,7 +336,11 @@ func loadCover(dir, url string, w, h int) (*image.RGBA, error) {
 			return nil, err
 		}
 	} else if err != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		// Someone waits for a film's sources: they go first, pictures a moment later.
+		for i := 0; i < 80 && asking.Load() > 0; i++ {
+			time.Sleep(100 * time.Millisecond)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		resp, err := webGetCtx(ctx, url)
 		if err != nil {
@@ -348,6 +358,9 @@ func loadCover(dir, url string, w, h int) (*image.RGBA, error) {
 		os.MkdirAll(dir, 0o755)
 		os.WriteFile(file, b, 0o644)
 	}
+	// One at a time: a few big photos at once took every core, and whatever moved stuttered.
+	decoding <- struct{}{}
+	defer func() { <-decoding }()
 	src, _, err := image.Decode(bytes.NewReader(b))
 	if err != nil {
 		os.Remove(file)

@@ -3,6 +3,7 @@ package main
 import (
 	"image"
 	"log"
+	"math"
 	"strings"
 	"time"
 
@@ -22,9 +23,11 @@ type hrow struct {
 	id       string
 	r        image.Rectangle
 	contentW int
-	paint    func(img *image.RGBA) // redraws the row at its current offset
-	covers   map[string]bool       // the covers in it (repainted alone when one arrives)
-	snap     int                   // the pitch of its covers: a flicked row comes to rest on one
+	paint    func(img *image.RGBA)        // redraws the row at its current offset
+	covers   map[string]bool              // the covers in it (repainted alone when one arrives)
+	spots    map[string][]image.Rectangle // ...and where each is, the row at offset 0
+	snap     int                          // the pitch of its covers: a flicked row comes to rest on one
+	paged    bool                         // one cover fills it: a swipe goes to the next one, never further
 }
 
 // scrollState: per-mode scroll positions, per-row offsets, and the finger moving them.
@@ -55,6 +58,16 @@ type scrollState struct {
 	longFired bool   // the finger was held: its lift isn't a tap
 	samples   []scrollSample
 	ox0, oy0  int // where the finger touched down (x0, y0 move to where a scroll took over)
+
+	stretch    int    // the GPU's page (or row) this far past its end (a rubber band)
+	goal       int    // where the row goalRow is gliding to, while it glides
+	goalRow    string // ("" when none is)
+	caught     bool   // the finger landed on something moving: lifting it isn't a tap
+	restX      int    // the place a paged row was resting at as the swipe began
+	stripStale bool   // the row's picture on the GPU misses a cover that came while it slid
+
+	glide  func(t float64) (float64, bool) // what moves by itself now, on the GPU or the processor
+	glideT time.Time
 
 	// The processor's frames (fastscroll.go).
 	turn       turnedPage
@@ -202,7 +215,10 @@ func (c *console) pageTouch(p TouchPoint) {
 			sc.drag = false
 			return
 		}
+		sc.caught = c.catches()
+		goal, goalRow := sc.goal, sc.goalRow
 		c.stopMotion() // a finger on a moving page catches it
+		sc.goal, sc.goalRow = goal, goalRow
 		c.pressClear(true)
 		sc.calOn = false
 		c.wcal.caught = c.calCatch() // ...and on the moving week calendar
@@ -219,7 +235,7 @@ func (c *console) pageTouch(p TouchPoint) {
 		time.AfterFunc(pressDelay, func() {
 			drawMu.Lock()
 			defer drawMu.Unlock()
-			if sc.longGen == gen && sc.drag && !sc.moved && c.screenOn {
+			if sc.longGen == gen && sc.drag && !sc.moved && !sc.caught && c.screenOn {
 				if d := time.Since(downAt); d > pressDelay+150*time.Millisecond {
 					// The screen was busy drawing something else: say what kept the finger waiting.
 					log.Printf("touch: pressed look shown %v after the touch (mode %d, busy drawing)", d.Round(time.Millisecond), c.mode)
@@ -230,7 +246,7 @@ func (c *console) pageTouch(p TouchPoint) {
 		time.AfterFunc(longPressAfter, func() {
 			drawMu.Lock()
 			defer drawMu.Unlock()
-			if sc.longGen == gen && sc.drag && !sc.moved && c.screenOn {
+			if sc.longGen == gen && sc.drag && !sc.moved && !sc.caught && c.screenOn {
 				c.pressClear(true)
 				sc.longFired = c.pageLongPress(lx, ly)
 			}
@@ -306,7 +322,12 @@ func (c *console) pageTouch(p TouchPoint) {
 			sc.vert = sc.row == nil || abs(dy) > abs(dx)
 			if !sc.vert {
 				sc.from = c.rowOffset(sc.row.id)
+				sc.restX = sc.from
+				if sc.goalRow == sc.row.id { // caught on its way: that's the one it was on
+					sc.restX = sc.goal
+				}
 			}
+			sc.goalRow = ""
 			// The page moves from here on, without first jumping by the slop.
 			if sc.vert {
 				sc.y0 += scrollSlop * sign(dy)
@@ -324,14 +345,16 @@ func (c *console) pageTouch(p TouchPoint) {
 			case sc.vert && c.page.img.Rect.Dy() <= c.viewH():
 				return
 			case sc.vert:
-				if c.gpuScrollTo(sc.from - dy) {
-					c.sample(c.scrollY())
+				_, hi := c.moveRange()
+				if c.gpuScrollTo(int(math.Round(rubber(float64(sc.from-dy), 0, hi, float64(c.viewH()))))) {
+					c.sample(sc.from - dy)
 					return
 				}
 			default:
 				r := sc.row
-				if c.gpuRowTo(r, min(max(sc.from-dx, 0), max(r.contentW-r.r.Dx(), 0))) {
-					c.sample(c.rowOffset(r.id))
+				_, hi := c.moveRange()
+				if c.gpuRowTo(r, int(math.Round(rubber(float64(sc.from-dx), 0, hi, float64(c.s.W))))) {
+					c.sample(sc.from - dx)
 					return
 				}
 			}
@@ -363,6 +386,11 @@ func (c *console) pageTouch(p TouchPoint) {
 		if c.drag.on { // a dragged to-do: let go here
 			sc.longFired, sc.drag = false, false
 			c.dragDrop(p.X, p.Y)
+			return
+		}
+		if sc.caught && !sc.moved { // it stopped what was moving: not a tap
+			sc.drag = false
+			c.letGo()
 			return
 		}
 		if sc.longFired { // held: the long press did its thing, the lift isn't a tap

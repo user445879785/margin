@@ -86,9 +86,10 @@ type gpuDisplay interface {
 // goes to the GPU in slices of pageSlice rows, only those on screen, at most pageResident of
 // them at a time (a whole page would take ~40 MB of the GPU's memory, and seconds to send).
 const (
-	pageMaxRows  = 10000
-	pageSlice    = 1024
-	pageResident = 4
+	pageMaxRows = 10000
+	// Small slices: sending a big one in the middle of a fling cost a few frames each time.
+	pageSlice    = 256
+	pageResident = 16
 	// A sideways row is drawn whole (every cover) once, as a strip, and slid on the GPU.
 	rowStripCols = 12288
 	rowStripRows = 512
@@ -245,9 +246,10 @@ func (c *console) gpuFrames(d time.Duration, build func(t float64) []quad) bool 
 		return false
 	}
 	d = time.Duration(float64(d) * animScale)
-	start := time.Now()
+	var clock animClock
+	clock.tick()
 	for {
-		t := float64(time.Since(start)) / float64(d)
+		t := float64(clock.tick()) / float64(d)
 		if d <= 0 || t >= 1 {
 			break
 		}

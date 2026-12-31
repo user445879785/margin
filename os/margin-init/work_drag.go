@@ -302,6 +302,12 @@ func wkShortDay(date string) string {
 // swipeView shows a swipe zone (page rect zr) moved sideways by dx, from page picture src:
 // what slides off leaves the card's colour behind. Caller holds drawMu.
 func (c *console) swipeView(src *image.RGBA, zr image.Rectangle, dx int) {
+	c.swipePair(src, nil, zr, dx, 0)
+}
+
+// swipePair is swipeView with next (the same zone of the page that comes) right beside it: on
+// the right of it for side 1, on the left for -1.
+func (c *console) swipePair(src, next *image.RGBA, zr image.Rectangle, dx, side int) {
 	sy := 0
 	if src.Rect.Dy() > c.viewH() {
 		sy = c.scrollY()
@@ -319,11 +325,16 @@ func (c *console) swipeView(src *image.RGBA, zr image.Rectangle, dx int) {
 	in := scr.Inset(3)
 	for y := in.Min.Y; y < in.Max.Y; y++ {
 		py := y - c.barH + sy
-		x0, x1 := max(in.Min.X, in.Min.X+dx), min(in.Max.X, in.Max.X+dx)
-		if x0 >= x1 || py < 0 || py >= src.Rect.Dy() {
-			continue
+		slide := func(from *image.RGBA, dx int) {
+			x0, x1 := max(in.Min.X, in.Min.X+dx), min(in.Max.X, in.Max.X+dx)
+			if x0 < x1 && py >= from.Rect.Min.Y && py < from.Rect.Max.Y {
+				copy(img.Pix[img.PixOffset(x0, y):][:4*(x1-x0)], from.Pix[from.PixOffset(x0-dx, py):][:4*(x1-x0)])
+			}
 		}
-		copy(img.Pix[img.PixOffset(x0, y):][:4*(x1-x0)], src.Pix[src.PixOffset(x0-dx, py):][:4*(x1-x0)])
+		slide(src, dx)
+		if next != nil {
+			slide(next, dx+side*in.Dx())
+		}
 	}
 	// The rim, as the page has it.
 	for _, r := range []image.Rectangle{{scr.Min, image.Pt(scr.Max.X, in.Min.Y)}, {image.Pt(scr.Min.X, in.Max.Y), scr.Max},
@@ -387,18 +398,23 @@ func (c *console) swipeFinish(id string, dx int) {
 	if dx > 0 {
 		dir = -1
 	}
-	if anim { // the old one leaves the way the finger went...
-		from, to := float64(dx), float64(-dir*w)
-		old := c.page.img
-		c.frames(110*time.Millisecond, func(t float64) { c.swipeView(old, zr, int(from+(to-from)*t)) })
+	if !anim {
+		c.pageSwipe(id, dir)
+		return
 	}
+	// The old one leaves the way the finger went, the new one right behind it.
+	old := image.NewRGBA(c.page.img.Rect.Intersect(image.Rect(0, zr.Min.Y, c.s.W, zr.Max.Y)))
+	copy(old.Pix, c.page.img.Pix[c.page.img.PixOffset(0, old.Rect.Min.Y):])
+	held := c.s.hold
+	c.s.hold = true
 	c.pageSwipe(id, dir)
-	if anim { // ...and the new one comes in after it
-		if nr, ok := c.swipeZoneRect(id); ok {
-			from := float64(dir * nr.Dx())
-			c.frames(150*time.Millisecond, func(t float64) { c.swipeView(c.page.img, nr, int(from*(1-t))) })
-			c.swipeView(c.page.img, nr, 0)
-			c.s.Flush()
+	c.s.hold = held
+	if nr, ok := c.swipeZoneRect(id); ok {
+		if nr == zr {
+			from, to := float64(dx), float64(-dir*(w-6))
+			c.frames(260*time.Millisecond, func(t float64) { c.swipePair(old, c.page.img, zr, int(from+(to-from)*t), dir) })
 		}
+		c.swipeView(c.page.img, nr, 0)
 	}
+	c.s.Flush()
 }

@@ -17,7 +17,11 @@ import (
 // wideArt are the wide pictures of a title, best first.
 func wideArt(it metaItem) []string {
 	var out []string
-	for _, u := range []string{it.Background, metahub("background", it.ID), it.Poster} {
+	poster := it.Poster // the last choice fills a wide card: the big one, or it's a blur
+	for _, size := range []string{"/poster/small/", "/poster/medium/"} {
+		poster = strings.Replace(poster, "metahub.space"+size, "metahub.space/poster/big/", 1)
+	}
+	for _, u := range []string{it.Background, metahub("background", it.ID), poster} {
 		if u != "" && !containsStr(out, u) {
 			out = append(out, u)
 		}
@@ -130,7 +134,7 @@ func (p *pxPage) actions(d *pbDetail, it metaItem) {
 	tw := ui.TextWidth(p.f.head, label)
 	cx, cy := (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2
 	if busy {
-		pxSpinner(p.img, cx-tw/2-20, cy, 18, fg)
+		p.spinner(cx-tw/2-20, cy, 18, fg)
 		cx += 20
 	} else if can && !strings.HasPrefix(label, "No ") {
 		pxPlay(p.img, cx-tw/2-18, cy, 16, fg)
@@ -216,7 +220,7 @@ func (p *pxPage) sourcesCard(d *pbDetail) {
 	n := strconv.Itoa(len(d.matching()))
 	apTextRight(p.img, p.f.sub, r.Max.X-64, cy+11, pxGrey, n)
 	if d.loading > 0 {
-		pxSpinner(p.img, r.Max.X-96-ui.TextWidth(p.f.sub, n), cy, 14, pxWhite)
+		p.spinner(r.Max.X-96-ui.TextWidth(p.f.sub, n), cy, 14, pxWhite)
 	}
 	p.actID("pb:sources", r, func() { c.pbPush(&pbNav{kind: "sources", d: d}) })
 	p.y = r.Max.Y
@@ -268,7 +272,7 @@ func (p *pxPage) scores(d *pbDetail, it metaItem) {
 		}
 	}
 	if d.scores == nil && !d.noScores {
-		pxSpinner(p.img, r.Max.X-24, r.Min.Y+24, 10, pxGrey)
+		p.spinner(r.Max.X-24, r.Min.Y+24, 10, pxGrey)
 	}
 	p.y = r.Max.Y + 44
 }
@@ -583,7 +587,7 @@ func (c *console) pbSourcesPage(d *pbDetail) *page {
 	}
 	p.groupHeader(head)
 	if d.loading > 0 {
-		pxSpinner(p.img, p.w-pageGutter-30, p.y-26, 14, pxGrey)
+		p.spinner(p.w-pageGutter-30, p.y-26, 14, pxGrey)
 	}
 	switch {
 	case len(all) == 0 && d.loading > 0:
