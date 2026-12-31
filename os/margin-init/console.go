@@ -152,6 +152,7 @@ type console struct {
 	dl               dlUI          // Playbox's Downloads tab (downloads_tab.go)
 	br               browserUI     // the Browser tab (browser.go)
 	vlt              vltUI         // ...and Obsidian (vault_ui.go)
+	wheels           bool          // wheelTicker runs
 	pins             pinsUI        // ...and Pinterest beside it (pins_ui.go)
 	lastWeb          mode          // which of the two the Browser tab opens
 	tapAt            image.Point   // where the last tap was, on the page

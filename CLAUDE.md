@@ -1802,6 +1802,10 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
     cropped), Grid, Scrapbook; three shapes, spacing, corners, seven colours, title. Tap two pictures to swap them;
     Bigger/Smaller, Take Off, Shuffle. Save Picture (Pictures/Margin Collages), On Lock Screen ("file:" wallpaper),
     Full Screen. Drawn in the background from 460 px copies, dropped when the page is left.
+  - Loading wheels (2026-12-31, user: "still making wheel spins images and not spinning"): only Playbox's ticker
+    turned them, so in Pinterest and Obsidian, and in Playbox while typing, they stood still. wheelTicker
+    (pbx_ui.go) now turns `pxPage.spinner` in every tab, from the first one drawn; never draw one another way.
+    TestPinsWheelTurns watches the screen itself. **Not verified on the tablet.**
   - Speed: a page of pins is up to 8,300 rows. It's made exactly as tall as it needs (roomFor): made taller and cut
     (done) cost twice the time. 25-33 ms on the PC in 32-bit.
   - Tests: pins_test.go against a Pinterest of our own; `MARGIN_PINS_LIVE=1` (TestPinsLive) asks the real one and

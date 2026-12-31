@@ -553,8 +553,12 @@ func (p *pxPage) empty(icon, title, text, action string, fn func()) {
 	}
 }
 
-// spinner shows something loading, turning for as long as the page is on screen (pbTicker).
+// spinner shows something loading, turning for as long as the page is on screen (wheelTicker).
 func (p *pxPage) spinner(cx, cy, r int, c color.RGBA) {
+	if backgroundRedraws && !p.c.wheels {
+		p.c.wheels = true
+		go p.c.wheelTicker()
+	}
 	at := image.Rect(cx-r-6, cy-r-6, cx+r+7, cy+r+7).Intersect(p.img.Rect)
 	p.spins = append(p.spins, pageSpin{at: at, cx: cx, cy: cy, r: r, col: c, under: cloneRGBA(p.img.SubImage(at).(*image.RGBA))})
 	pxSpinnerAt(p.img, cx, cy, r, c, spinPhase())
@@ -571,17 +575,38 @@ const spinStep = 90 * time.Millisecond
 
 func spinPhase() int { return int(time.Now().UnixMilli()/spinStep.Milliseconds()) % 8 }
 
+// wheelTicker turns the loading wheels of whatever page is on screen, in every tab. (Until
+// 2026-12-31 Playbox's ticker did, so Pinterest's and Obsidian's wheels were still pictures.)
+func (c *console) wheelTicker() {
+	for {
+		time.Sleep(spinStep)
+		drawMu.Lock()
+		if c.page != nil && c.screenOn && !c.locked && c.alarm == "" && c.pinMode == "" && c.xapp == nil &&
+			c.mode != modeVideo && c.mode != modeTerminal && !c.sc.drag && !c.sc.cpuOn && !c.sc.gpuOn {
+			c.spin()
+		}
+		drawMu.Unlock()
+	}
+}
+
 // spin turns the page's loading wheels that are in view. Caller holds drawMu.
 func (c *console) spin() bool {
 	if len(c.page.spins) == 0 {
 		return false
 	}
 	sy := c.pageTop()
-	view := image.Rect(0, sy+c.page.header, c.s.W, sy+c.viewH())
+	bottom := c.viewH()
+	if c.skb.visible {
+		bottom = min(bottom, c.skb.y0-c.barH)
+	}
+	view := image.Rect(0, sy+c.page.header, c.s.W, sy+bottom)
 	any := false
 	for _, s := range c.page.spins {
 		if !s.at.Overlaps(view) && s.at.Min.Y >= c.page.header {
 			continue
+		}
+		if c.skb.visible && s.at.Min.Y >= c.page.header && s.at.Max.Y > view.Max.Y {
+			continue // partly under the keyboard, which it would be drawn over
 		}
 		pxCopy(c.page.img, s.under, s.at.Min)
 		pxSpinnerAt(c.page.img, s.cx, s.cy, s.r, s.col, spinPhase())

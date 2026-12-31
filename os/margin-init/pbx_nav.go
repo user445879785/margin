@@ -462,8 +462,8 @@ func (c *console) pbMenuOver(p *page) *page {
 
 // --- what moves by itself ------------------------------------------------------------------------
 
-// pbTicker lets the page on screen move what it has to: every 50 ms while something loads in
-// view, else four times a second.
+// pbTicker lets the page on screen move what it has to: every 50 ms while it does, else
+// four times a second. (The loading wheels have a ticker of their own: wheelTicker.)
 func (c *console) pbTicker() {
 	wait := 250 * time.Millisecond
 	for {
@@ -473,9 +473,6 @@ func (c *console) pbTicker() {
 		if c.mode == modePlaybox && c.screenOn && !c.locked && c.page != nil && !c.sc.drag && !c.sc.cpuOn && !c.sc.gpuOn && !c.pb.typing {
 			if c.page.tick != nil && c.page.tick() {
 				wait = 50 * time.Millisecond
-			}
-			if c.page != nil && c.spin() {
-				wait = min(wait, spinStep)
 			}
 			if p := c.page; p != nil && p.nearEnd != nil && p.img.Rect.Dy()-c.scroll0()-c.viewH() < 1500 {
 				p.nearEnd()

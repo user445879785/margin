@@ -536,3 +536,62 @@ func TestPinsPrune(t *testing.T) {
 		}
 	}
 }
+
+// The loading wheels turn on the screen by themselves in Pinterest, with the keyboard up too,
+// and on a collage being drawn: nothing here turns them by hand.
+func TestPinsWheelTurns(t *testing.T) {
+	c, _ := pinOffline(t)
+	old := backgroundRedraws
+	drawMu.Lock()
+	backgroundRedraws = true
+	drawMu.Unlock()
+	t.Cleanup(func() {
+		drawMu.Lock()
+		backgroundRedraws, c.screenOn = old, false
+		drawMu.Unlock()
+	})
+	turns := func(what string) {
+		t.Helper()
+		drawMu.Lock()
+		if c.page == nil || len(c.page.spins) == 0 {
+			drawMu.Unlock()
+			t.Fatalf("%s: no wheel", what)
+		}
+		drawMu.Unlock()
+		seen := map[string]bool{}
+		for range 40 {
+			time.Sleep(25 * time.Millisecond)
+			drawMu.Lock()
+			seen[hash(string(c.s.buf))] = true
+			drawMu.Unlock()
+		}
+		if len(seen) < 5 {
+			t.Errorf("%s: %d pictures of the wheel in a second, it isn't turning", what, len(seen))
+		}
+	}
+	waiting := func() *pinFeed { f := newPinFeed(); f.loading = true; return f }
+	drawMu.Lock()
+	c.pins.feed, c.pins.feedFor = waiting(), pinTopics[0]
+	c.showPage()
+	drawMu.Unlock()
+	turns("Explore")
+	drawMu.Lock()
+	c.pinsTap("pin:type:search")
+	drawMu.Unlock()
+	turns("Explore while typing")
+	drawMu.Lock()
+	c.pinDoneIfTyping()
+	c.pinPush(&pinNav{kind: "board", board: pinBoard{ID: "b1", Name: "B"}, feed: waiting()})
+	drawMu.Unlock()
+	turns("a board")
+	drawMu.Lock()
+	l := c.pinShelfNow().add("X")
+	l.Pins = []pin{{ID: "1", Big: "1", W: 700, H: 900}}
+	l.Collage = newPinCollage(l)
+	l.Collage.arrange(l)
+	n := &pinNav{kind: "collage", list: l.ID}
+	n.drawing = true
+	c.pinPush(n)
+	drawMu.Unlock()
+	turns("a collage")
+}
