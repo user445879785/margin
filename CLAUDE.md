@@ -1824,7 +1824,7 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
   extra tab for a obsidian client that connects to icloud in my pc and uses that vault"). Browser > Obsidian
   (modeVault): every vault in the PC's iCloud Drive (the one open in Obsidian first), folders, recent, today's note
   from its template, search, links and backlinks, to-dos to tick, callouts to fold, tables, pictures; hold a line to
-  change it, or edit the whole note. No delete or rename. dataviewjs and sheets only say they show on the PC.
+  change it, or edit the whole note. Sheets only say they show on the PC.
   - The PC dials the tablet (Send to Books port, /vault/connect), so Windows' firewall needs nothing; then the tablet
     asks and the PC answers, over TLS 1.3. Who's who: HMAC over the session's exported keying material, first with the
     8-letter code on the tablet, then with a secret both keep (/data/condor/vault/link.json, ~/.margin/vault-link.json).
