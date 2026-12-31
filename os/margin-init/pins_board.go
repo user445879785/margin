@@ -181,7 +181,7 @@ func (c *console) collagePage(n *pinNav, l *pinList) *page {
 		pxPut(p.img, stage, 20, n.shown, pxBlack)
 	default:
 		ui.RoundRect(p.img, stage, 20, pxCard)
-		pxSpinner(p.img, p.w/2, (stage.Min.Y+stage.Max.Y)/2, 30, pxWhite)
+		p.spinner(p.w/2, (stage.Min.Y+stage.Max.Y)/2, 30, pxWhite)
 	}
 	sel := -1
 	for i, key := range cg.Pins {
@@ -466,7 +466,7 @@ func (c *console) collageLookPage(n *pinNav, l *pinList) *page {
 		ui.Fill(p.img, p.img.Rect, l.Collage.back())
 		xdraw.Draw(p.img, m.Rect.Add(at), m, image.Point{}, xdraw.Src)
 	} else {
-		pxSpinner(p.img, p.w/2, vh/2, 30, pxWhite)
+		p.spinner(p.w/2, vh/2, 30, pxWhite)
 	}
 	p.actID("pb:back", p.img.Rect, nil)
 	p.y = 0
