@@ -7,7 +7,6 @@ import (
 	"log"
 	"math"
 	"os"
-	"os/exec"
 	"time"
 )
 
@@ -328,10 +327,7 @@ func gpuReboot(why string) {
 	log.Printf("GPU: %s: restarting with the GPU off", why)
 	os.Remove(gpuFlag)
 	os.Remove(gpuTrying)
-	syncDisks()
-	if err := exec.Command("/system/bin/setprop", "sys.powerctl", "reboot").Run(); err != nil {
-		log.Printf("GPU: setprop sys.powerctl reboot: %v", err)
-	}
+	go systemPower(false)
 }
 
 // useGPU moves the screen into the GPU's shared memory and shows it there. Caller holds

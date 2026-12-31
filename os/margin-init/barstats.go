@@ -128,7 +128,8 @@ func (c *console) statsLoop() {
 }
 
 // speedLoop measures the download speed every 20 seconds while the screen is on (2026-12-11, the
-// user: "a speed test that updates on the top bar every 20 s for download speed"): 2 MB from
+// user: "a speed test that updates on the top bar every 20 s for download speed"): 0.5 MB (2 MB until
+// 2026-12-31: 360 MB an hour taken from films and downloads on a slow line) from
 // Cloudflare's speed test, straight over Wi-Fi (relayClient), shown as "DL 6.9 Mb/s".
 func (c *console) speedLoop() {
 	for range time.Tick(20 * time.Second) {
@@ -139,7 +140,7 @@ func (c *console) speedLoop() {
 			continue
 		}
 		dl := "DL –"
-		if mbit, err := speedProbe(2_000_000); err == nil {
+		if mbit, err := speedProbe(500_000); err == nil {
 			dl = fmt.Sprintf("DL %.1f Mb/s", mbit)
 		}
 		drawMu.Lock()

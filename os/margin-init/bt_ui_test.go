@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"io"
 	"strings"
 	"testing"
@@ -342,5 +343,89 @@ func TestBluetoothConnectGivesUpClearly(t *testing.T) {
 			}
 			return
 		}
+	}
+}
+
+// Absent earbuds are called now and then, ever more rarely, with one try and no scan after:
+// Bluetooth takes the antenna from Wi-Fi (2026-12-31).
+func TestBluetoothLeavesWifiAlone(t *testing.T) {
+	c := testConsole(t)
+	pr, pw := io.Pipe()
+	got := make(chan string, 64)
+	go func() {
+		sc := bufio.NewScanner(pr)
+		for sc.Scan() {
+			got <- sc.Text()
+		}
+	}()
+	oldWait, oldPause := btConnectWait, btDiscoveryPause
+	btConnectWait, btDiscoveryPause = 30*time.Millisecond, 0
+	p := &btProc{in: pw, lines: make(chan string)}
+	bt.Lock()
+	bt.p, bt.on, bt.ready, bt.devs, bt.pending, bt.conn = p, true, true, nil, "", ""
+	bt.known, bt.noauto, bt.calls, bt.nextCall = []btDev{{"11:22:33:44:55:66", "Buds"}}, nil, 0, time.Time{}
+	bt.Unlock()
+	defer func() {
+		bt.Lock()
+		bt.p, bt.on, bt.ready, bt.known, bt.pending, bt.quiet, bt.calls, bt.nextCall = nil, false, false, nil, "", false, 0, time.Time{}
+		bt.Unlock()
+		btConnectWait, btDiscoveryPause = oldWait, oldPause
+	}()
+	now := time.Now()
+	calls := 0
+	for s := 0; s < 600; s += 20 { // ten minutes of ticks
+		bt.Lock()
+		before := bt.attempt
+		c.btCallKnown(now.Add(time.Duration(s) * time.Second))
+		called := bt.attempt != before
+		bt.Unlock()
+		if called {
+			calls++
+			time.Sleep(120 * time.Millisecond) // the try ends
+			bt.Lock()
+			if bt.pending != "" {
+				t.Error("a call nobody asked for went on trying")
+			}
+			bt.Unlock()
+		}
+	}
+	if calls < 3 || calls > 5 {
+		t.Errorf("%d calls in ten minutes", calls)
+	}
+	connects := 0
+	for len(got) > 0 {
+		switch l := <-got; {
+		case l == "scan":
+			t.Error("scanned after a call nobody asked for")
+		case strings.HasPrefix(l, "connect "):
+			connects++
+		}
+	}
+	if connects != calls {
+		t.Errorf("%d connects for %d calls", connects, calls)
+	}
+	bt.Lock()
+	bt.atBoot = true
+	bt.Unlock()
+	c.btEvent(p, "state 1") // at the start: one call, no scan
+	time.Sleep(120 * time.Millisecond)
+	n := 0
+	for len(got) > 0 {
+		switch l := <-got; {
+		case l == "scan":
+			t.Error("scanned at the start")
+		case strings.HasPrefix(l, "connect "):
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("%d calls at the start", n)
+	}
+	btExpect()
+	bt.Lock()
+	defer bt.Unlock()
+	before := bt.attempt
+	if c.btCallKnown(now); bt.attempt == before {
+		t.Error("the screen coming on should call at once")
 	}
 }

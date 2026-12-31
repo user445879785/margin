@@ -83,6 +83,7 @@ func (c *console) setScreen(on bool) {
 		return
 	}
 	powerSave(false)
+	btExpect()
 	blankScreen(c.s, false)
 	c.lastInput = time.Now()
 	c.locked, c.pinMode = c.needLock(), "" // wake on the lock screen: the book's cover, the time

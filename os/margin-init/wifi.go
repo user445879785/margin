@@ -24,6 +24,7 @@ WIFI_UID=1010
 IF=wlan0
 P=/sys/module/bcmdhd/parameters
 LOG=/var/log/wifi.log
+WAIT=/run/wifi-wait.pid
 
 # The saved network was kept in /etc/condor before the rename to Margin: carry it over once
 # (the old file stays, so an older version still finds it).
@@ -71,6 +72,32 @@ up() {
 	echo "can't bring $IF up (wifi debug shows why)"; return 1
 }
 
+joined() { cli status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; }
+
+# stopwait ends the watcher an earlier rejoin left behind.
+stopwait() { [ -f $WAIT ] && kill $(cat $WAIT) 2>/dev/null; rm -f $WAIT; }
+
+# rejoin: the saved network, whose password worked before. If it isn't found, the chip is started
+# again once; after that the supplicant keeps looking and a watcher gets the address when it
+# joins (2026-12-31: it joined late, nobody asked for an address, and only a restart helped).
+rejoin() {
+	stopwait
+	up && join && return 0
+	ip link set $IF down 2>/dev/null; sleep 2
+	up && join && return 0
+	pgrep wpa_supplicant >/dev/null || return 1
+	(
+		while pgrep wpa_supplicant >/dev/null; do
+			if joined && udhcpc -i $IF -n -q -t 8; then break; fi
+			sleep 5
+		done
+		rm -f $WAIT
+	) >>$LOG 2>&1 </dev/null &
+	echo $! >$WAIT
+	echo "network not found yet: still looking for it"
+	return 1
+}
+
 join() {
 	pkill wpa_supplicant 2>/dev/null; pkill -f "udhcpc -i $IF" 2>/dev/null; sleep 1
 	ip addr flush dev $IF 2>/dev/null # the last network's address isn't this one's
@@ -85,10 +112,10 @@ join() {
 	echo "joining..."
 	i=0
 	while [ $i -lt 25 ]; do
-		cli status 2>/dev/null | grep -q '^wpa_state=COMPLETED' && break
+		joined && break
 		sleep 1; i=$((i+1))
 	done
-	if ! cli status 2>/dev/null | grep -q '^wpa_state=COMPLETED'; then
+	if ! joined; then
 		echo "couldn't join: wrong password, or the network is out of range (wifi debug)"; return 1
 	fi
 	echo "getting an address..."
@@ -131,16 +158,16 @@ connect)
 		fi
 	} > $CONF
 	chmod 600 $CONF
-	up && join
+	stopwait; up && join
 	;;
 boot)  # run by margin-init at startup: reconnect to the saved network, quietly
 	[ -f $CONF ] || exit 0
 	command -v wpa_cli >/dev/null 2>&1 || exit 0
-	{ up && join; } >>$LOG 2>&1
+	rejoin >>$LOG 2>&1
 	;;
 on)    # Settings' switch: the saved network again; the last line says why it didn't work
 	[ -f $CONF ] || { echo "no saved network"; exit 1; }
-	need; up && join
+	need; rejoin
 	;;
 status)
 	if pgrep wpa_supplicant >/dev/null; then
@@ -153,6 +180,7 @@ status)
 	;;
 off)
 	# first whatever is still joining or scanning: it would bring the interface up again
+	stopwait
 	pkill -f "bin/wifi (boot|on|connect|scan)"
 	pkill wpa_supplicant; pkill -f "udhcpc -i $IF"
 	ip addr flush dev $IF # a link that is down keeps its address: Margin took it for connected

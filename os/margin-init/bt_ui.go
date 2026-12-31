@@ -37,6 +37,10 @@ var bt struct {
 	how      string          // "connect" or "bond" while pending is set
 	attempt  int             // bumped to cancel an in-flight connect or pair
 	tries    int             // connect/bond commands sent for this attempt
+	quiet    bool            // this attempt is a now-and-then call nobody asked for: one try, no scan after
+	atBoot   bool            // turned on by the start, not by the user: no scan, one quiet call
+	calls    int             // now-and-then calls since the last reason to expect the device (btCallAfter)
+	nextCall time.Time       // the next one
 }
 
 // btFile keeps the switch and the known devices across restarts.
@@ -79,21 +83,49 @@ func (c *console) btAutostart() {
 	go func() {
 		if d.On {
 			time.Sleep(20 * time.Second) // let the tablet finish starting
+			bt.Lock()
+			bt.atBoot = true
+			bt.Unlock()
 			c.btTurnOn()
 		}
 		// The earbuds may be switched on later: call the known ones now and then (whenever
 		// Bluetooth is on, also if it was turned on after the start).
 		for range time.Tick(btRetryEvery) {
 			bt.Lock()
-			if bt.on && bt.ready && bt.p != nil {
-				c.btTryKnown(bt.p)
-			}
+			c.btCallKnown(time.Now())
 			bt.Unlock()
 		}
 	}()
 }
 
 var btRetryEvery = 20 * time.Second
+
+// btCallAfter: how long to wait before each now-and-then call; the last one repeats. Bluetooth and
+// Wi-Fi share one chip and antenna: calling absent earbuds every 8 s with a scan in between, for
+// ever, lost 25-80 % of the Wi-Fi's packets and kept it from joining (2026-12-31, measured on the
+// tablet; with Bluetooth off none were lost).
+var btCallAfter = []time.Duration{time.Minute, 2 * time.Minute, 3 * time.Minute}
+
+// btCallKnown calls a known device if it's time to. Caller holds bt's lock.
+func (c *console) btCallKnown(now time.Time) {
+	if !bt.on || !bt.ready || bt.p == nil || bt.conn != "" || bt.pending != "" || now.Before(bt.nextCall) {
+		return
+	}
+	if !c.btTryKnown(bt.p) {
+		return
+	}
+	bt.quiet = true
+	bt.nextCall = now.Add(btCallAfter[min(bt.calls, len(btCallAfter)-1)])
+	bt.calls++
+}
+
+// btExpect: a good moment to find the earbuds (the screen came on): call at the next tick, then
+// ever more rarely again.
+func btExpect() {
+	bt.Lock()
+	bt.calls, bt.nextCall = 0, time.Time{}
+	bt.Unlock()
+}
 
 // A link is a few short tries with a status, not one long "Connecting…" (it used to sit there
 // 25–30s, then often demand pairing mode). Known devices are connected, not bonded again:
@@ -123,9 +155,9 @@ func btNameBudget(textW int) int {
 // btTryKnown calls the next known device directly (earbuds out of their case answer a call from
 // a device they were paired with, but don't show up in a scan unless they are in pairing mode).
 // Caller holds bt's lock.
-func (c *console) btTryKnown(p *btProc) {
+func (c *console) btTryKnown(p *btProc) bool {
 	if bt.conn != "" || bt.pending != "" || len(bt.known) == 0 {
-		return
+		return false
 	}
 	for range bt.known {
 		k := bt.known[bt.tryNext%len(bt.known)]
@@ -134,8 +166,9 @@ func (c *console) btTryKnown(p *btProc) {
 			continue
 		}
 		c.btArm(p, k.mac, k.name, "connect")
-		return
+		return true
 	}
+	return false
 }
 
 func btLabel(name, mac string) string {
@@ -169,7 +202,7 @@ func (c *console) btArm(p *btProc, mac, name, how string) {
 	}
 	bt.attempt++
 	id := bt.attempt
-	bt.tries = 0
+	bt.tries, bt.quiet = 0, false
 	bt.pending = mac
 	bt.how = how
 	label := btLabel(name, mac)
@@ -222,7 +255,7 @@ func (c *console) btWatch(p *btProc, mac, name, how string, id int) {
 		go c.btWatch(p, mac, name, "connect", id)
 		return
 	}
-	if bt.tries < btConnectTries {
+	if bt.tries < btConnectTries && !bt.quiet {
 		n := bt.tries + 1
 		bt.msg = "Still connecting to " + label + "… (" + strconv.Itoa(n) + " of " + strconv.Itoa(btConnectTries) + ")"
 		bt.Unlock()
@@ -237,7 +270,7 @@ func (c *console) btWatch(p *btProc, mac, name, how string, id int) {
 	} else {
 		bt.msg = "Couldn't pair " + label + ". Put it in pairing mode (light flashing) and tap it again."
 	}
-	if bt.on && bt.ready && bt.p == p {
+	if bt.on && bt.ready && bt.p == p && !bt.quiet {
 		bt.scanning = true
 		p.send("scan")
 	}
@@ -531,9 +564,14 @@ func (c *console) btEvent(p *btProc, line string) {
 		p.send("enable")
 	case "state":
 		if len(f) > 1 && f[1] == "1" {
-			bt.ready, bt.scanning, bt.msg = true, true, ""
-			p.send("scan")
+			boot := bt.atBoot
+			bt.ready, bt.scanning, bt.msg, bt.atBoot = true, !boot, "", false
+			if !boot {
+				p.send("scan")
+			}
 			c.btTryKnown(p) // known earbuds: call them at once
+			bt.quiet = boot // the scan and three tries took Wi-Fi's first minute
+			bt.calls, bt.nextCall = 0, time.Now().Add(btCallAfter[0])
 		} else {
 			bt.ready = false
 		}

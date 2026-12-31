@@ -1652,6 +1652,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       0x23C=3 in the /root copy, `kexec -l` with /proc/cmdline + ramdisk, `kexec -e`. **The first `kexec -e` (restart into
       Condor's own kernel the kexec way) needs the user's go-ahead; it can hang the tablet until a
       long press of power.**
+- [x] **Bluetooth no longer starves Wi-Fi; Restart works; Wi-Fi rejoins (2026-12-31, bt_ui.go,
+      sync_linux.go, wifi.go; user: `update` stuck at 80 KB, Wi-Fi wouldn't come back after off, Restart
+      did nothing).** Measured on the tablet: with Bluetooth on and the known earbuds away, Margin called
+      them every 8 s and scanned in between, for ever; the BCM4330 shares one antenna, so Wi-Fi lost 25-80 %
+      of its packets at -58 dBm and scans came back empty. Now one quiet call at the start, then after
+      1, 2, 3, 3... minutes and when the screen comes on, never a scan the user didn't ask for: 0 % lost
+      between calls. Condor's Android has no sys.powerctl: Restart and Shut Down use /system/bin/reboot
+      (systemPower), reboot(2) after 10 s; the reboot command is verified over adb, the buttons and Shut
+      Down are not. `wifi on`/`boot` start the chip again once if the network isn't found, then keep
+      looking and ask for the address when it joins. The top bar's speed test takes 0.5 MB, not 2.
 - [x] **Speed bits (2026-12-11; user: Wi-Fi off didn't work, "add a speed test", "make the CPU and
       Wi-Fi faster", "download speed in the top bar every 20 s").** Settings > Wi-Fi: the switch turns
       off even while joining (wifiUI.stopping, `wifi off` ends a hung join). Terminal: `speedtest`

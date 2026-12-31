@@ -5,7 +5,6 @@ import (
 	"image"
 	"log"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"time"
@@ -317,8 +316,7 @@ func (c *console) tapID(id string) {
 	c.showPage()
 }
 
-// powerAction restarts, powers off, or goes back to Android. Android's init does the clean
-// shutdown (sync, unmount) when sys.powerctl is set. Caller holds drawMu.
+// powerAction restarts, powers off, or goes back to Android (systemPower). Caller holds drawMu.
 func (c *console) powerAction(id string) {
 	what := map[string]string{"restart": "reboot", "poweroff": "shutdown", "android": "reboot"}[id]
 	if id == "android" {
@@ -331,8 +329,5 @@ func (c *console) powerAction(id string) {
 	pn.text(c.pf.title, pgText, pn.mx, 400, msg)
 	c.s.blitRGBA(pn.p.img, 0, c.barH)
 	c.s.Flush()
-	syncDisks()
-	if err := exec.Command("/system/bin/setprop", "sys.powerctl", what).Run(); err != nil {
-		log.Printf("setprop sys.powerctl %s: %v", what, err)
-	}
+	go systemPower(id == "poweroff")
 }
