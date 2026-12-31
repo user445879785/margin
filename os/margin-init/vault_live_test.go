@@ -169,3 +169,34 @@ func TestVaultLive(t *testing.T) {
 		t.Fatal("changes made to the real vault: ", n)
 	}
 }
+
+// TestVaultSavesWithThePC writes through the PC's real program, in a vault made for it: MARGIN_VAULT_PC.
+func TestVaultSavesWithThePC(t *testing.T) {
+	if os.Getenv("MARGIN_VAULT_PC") == "" {
+		t.Skip("needs the PC's program")
+	}
+	c := vaultConsole(t)
+	icloud := t.TempDir()
+	root := filepath.Join(icloud, "iCloud~md~obsidian", "Été 27")
+	os.MkdirAll(filepath.Join(root, ".obsidian"), 0o755)
+	note := filepath.Join(root, "À faire.md")
+	os.WriteFile(note, []byte("one\r\n- [ ] two\r\n"), 0o644)
+	vaultPC(t, c, icloud)
+	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
+	waitFor(t, "the note", func() bool { s, _, _ := vault.text("À faire.md"); return s != "" })
+	if err := vault.change(vaultOp{Path: "À faire.md", Kind: "lines", Line: 1, Old: "- [ ] two", New: "- [x] two"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the tick on the PC", func() bool { return read(note) == "one\r\n- [x] two\r\n" })
+	os.WriteFile(note, []byte("from the phone\r\none\r\n- [x] two\r\n"), 0o644)
+	if err := vault.change(vaultOp{Path: "À faire.md", Kind: "end", New: "from the tablet"}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "both", func() bool { return read(note) == "from the phone\r\none\r\n- [x] two\r\nfrom the tablet\r\n" })
+	p, err := vault.newNote("sub folder", "New & más")
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the new note", func() bool { _, err := os.Stat(filepath.Join(root, filepath.FromSlash(p))); return err == nil })
+	waitFor(t, "nothing waiting", func() bool { return vault.waiting() == 0 })
+}
