@@ -1652,6 +1652,16 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       0x23C=3 in the /root copy, `kexec -l` with /proc/cmdline + ramdisk, `kexec -e`. **The first `kexec -e` (restart into
       Condor's own kernel the kexec way) needs the user's go-ahead; it can hang the tablet until a
       long press of power.**
+- [ ] **Wi-Fi still goes bad: cause NOT found (2027-01-01).** The Bluetooth fix below removed one cause
+      only. On the build with it, the link still fell to 6-60 % answers at -61..-76 dBm, stuck at 5.5-6.5 Mbit/s,
+      and the router dropped the tablet 7 times in 6 minutes. Pings from the PC: the tablet heard 18, 7 and 9
+      of 25 and answered nearly all it heard, so it is the RECEIVING side. Ruled out by A/B, repeated: Bluetooth
+      (rfkill off), Margin itself (SIGSTOP: 0/8/5 of 12, running 10/5/9), traffic, power_save (no clear
+      difference), the internet. Not yet tested: away from the PC and its USB cable, another access point
+      (phone hotspot), a charged battery (3.5 V, 0 % all evening), router's 2.4 GHz. One A/B run proves
+      nothing here: good and bad spells alternate by themselves. New: wifikeep.go asks the router every 30 s,
+      logs "wifi link: ..." (answers, signal, rate, battery) to init.log and starts the chip again after three
+      dead checks; the bar's DL is what really comes in, no test downloads (speedLoop).
 - [x] **Bluetooth no longer starves Wi-Fi; Restart works; Wi-Fi rejoins (2026-12-31, bt_ui.go,
       sync_linux.go, wifi.go; user: `update` stuck at 80 KB, Wi-Fi wouldn't come back after off, Restart
       did nothing).** Measured on the tablet: with Bluetooth on and the known earbuds away, Margin called

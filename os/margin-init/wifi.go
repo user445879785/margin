@@ -169,6 +169,20 @@ on)    # Settings' switch: the saved network again; the last line says why it di
 	[ -f $CONF ] || { echo "no saved network"; exit 1; }
 	need; rejoin
 	;;
+check) # Margin's keeper (wifikeep.go): does the router itself answer?
+	[ -f $CONF ] && pgrep wpa_supplicant >/dev/null || exit 1
+	gw=$(ip route | awk '/^default/ && /'$IF'/{print $3; exit}')
+	st=$(cli status 2>/dev/null | sed -n 's/^wpa_state=//p')
+	got=0
+	[ -n "$gw" ] && got=$(ping -c 5 -W 2 $gw 2>/dev/null | sed -n 's/.* \([0-9]*\) packets received.*/\1/p')
+	echo "check ${got:-0} 5 ${st:-?} $(iw dev $IF link 2>/dev/null | awk '/signal:/{s=$2} /tx bitrate:/{r=$3} END{print s " dBm " r " Mbit/s"}')"
+	;;
+repair) # the chip itself started again, then the saved network
+	[ -f $CONF ] || exit 1
+	need; stopwait
+	pkill wpa_supplicant; ip link set $IF down 2>/dev/null; sleep 2
+	rejoin
+	;;
 status)
 	if pgrep wpa_supplicant >/dev/null; then
 		cli status 2>/dev/null | grep -e '^ssid=' -e '^wpa_state=' -e '^ip_address='
@@ -181,7 +195,7 @@ status)
 off)
 	# first whatever is still joining or scanning: it would bring the interface up again
 	stopwait
-	pkill -f "bin/wifi (boot|on|connect|scan)"
+	pkill -f "bin/wifi (boot|on|connect|scan|repair|check)"
 	pkill wpa_supplicant; pkill -f "udhcpc -i $IF"
 	ip addr flush dev $IF # a link that is down keeps its address: Margin took it for connected
 	ip link set $IF down || { echo "couldn't turn $IF off"; exit 1; }

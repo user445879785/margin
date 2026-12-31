@@ -1,13 +1,10 @@
 package main
 
 import (
-	"context"
 	"fmt"
 	"image"
 	"image/color"
-	"io"
 	"log"
-	"net/http"
 	"time"
 
 	"margin-init/ui"
@@ -29,7 +26,7 @@ type barStats struct {
 	havePr bool
 	ramKB  int
 	cpu    int    // percent, 0-100
-	dl     string // last download speed test ("DL 6.9 Mb/s"; "" = none yet), speedLoop
+	dl     string // download speed now ("DL 6.9 Mb/s"; "" = none yet), speedLoop
 	text   string // what the bar shows now ("" = nothing sampled yet)
 	drawn  string // what's painted on the screen
 }
@@ -127,42 +124,34 @@ func (c *console) statsLoop() {
 	}
 }
 
-// speedLoop measures the download speed every 20 seconds while the screen is on (2026-12-11, the
-// user: "a speed test that updates on the top bar every 20 s for download speed"): 0.5 MB (2 MB until
-// 2026-12-31: 360 MB an hour taken from films and downloads on a slow line) from
-// Cloudflare's speed test, straight over Wi-Fi (relayClient), shown as "DL 6.9 Mb/s".
+// speedLoop keeps the bar's download speed: what is really coming in over Wi-Fi, the best second of
+// the last 20. Until 2026-12-31 it downloaded a test file every 20 s (the user, 2026-12-11: "a
+// speed test that updates on the top bar every 20 s for download speed"); on a weak link that
+// alone filled the queue (router answers went from 5 to 900 ms) and held up films and pages. A
+// real test on demand is the Terminal's `speedtest`.
 func (c *console) speedLoop() {
-	for range time.Tick(20 * time.Second) {
-		drawMu.Lock()
-		on := c.screenOn
-		drawMu.Unlock()
-		if !on {
+	var last int64
+	var best [20]float64
+	i, have := 0, false
+	at := time.Now()
+	for range time.Tick(time.Second) {
+		n, ok := wifiRxBytes()
+		now := time.Now()
+		best[i%len(best)] = 0
+		if ok && have && n >= last {
+			best[i%len(best)] = float64(n-last) * 8 / 1e6 / now.Sub(at).Seconds()
+		}
+		last, have, at = n, ok, now
+		i++
+		top := 0.0
+		for _, b := range best {
+			top = max(top, b)
+		}
+		if i%5 != 0 {
 			continue
 		}
-		dl := "DL –"
-		if mbit, err := speedProbe(500_000); err == nil {
-			dl = fmt.Sprintf("DL %.1f Mb/s", mbit)
-		}
 		drawMu.Lock()
-		c.stats.dl = dl
+		c.stats.dl = fmt.Sprintf("DL %.1f Mb/s", top)
 		drawMu.Unlock()
 	}
-}
-
-// speedProbe downloads n bytes and returns the speed in megabits a second.
-func speedProbe(n int) (float64, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, "GET", fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", n), nil)
-	t0 := time.Now()
-	resp, err := relayClient().Do(req)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	got, err := io.Copy(io.Discard, resp.Body)
-	if got == 0 {
-		return 0, fmt.Errorf("speed test: nothing came (%v)", err)
-	}
-	return float64(got) * 8 / 1e6 / time.Since(t0).Seconds(), nil
 }
