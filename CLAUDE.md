@@ -1767,7 +1767,25 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       "More like this" in the player: Cinemeta's top titles of the film's first genre in the same sheet
       as More videos; a tap closes the player and opens that title's page. Tests: playbox_store_test.go,
       video_storyboard_test.go, video_more_films_test.go. **Not verified on the tablet.**
-- [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites opens pinterest.com in the Browser (br:pinterest). Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
+- [x] **Pinterest card on the Browser start page** (2026-12-05, browser.go; user: "a Pinterest app under the Browser tab"). A red Pinterest card above Favourites (br:pinterest); since 2026-12-31 it opens the Pinterest tab below, not pinterest.com. Kept small on purpose: the Browser has no JavaScript, so Pinterest's own feed may show little; a real Pinterest grid needs its own client. Type-checked and gofmt'd only (modules unreachable in the build session). **Not verified on the tablet.**
+- [x] **Pinterest beside the web** (2026-12-31, pins_*.go; user: "a Pinterest app client ... a separate tab in
+  browser ... playlist list with names and all ... make a collage of a list for instance a vision board"). The
+  Browser tab has two sub-tabs, Web | Pinterest (modePins), and reopens the one used last. Explore (topics, search
+  while typing), Lists (named; new, rename, delete, move to the front, a whole board kept as a list, up to 200
+  pins), My Boards (a member's public boards by name). No sign-in, nothing written to Pinterest.
+  - pins_data.go: Pinterest's own web answers (`/resource/<name>/get/`). **It gives signed-out visitors no pins for
+    a search**, only boards, so a search shows the boards found and the pins of the best 12 in turn. BoardFeedResource
+    must not get a field_set_key (no pictures then); BoardsResource needs `profile_grid_item`. Lists are
+    /data/condor/pins/lists.json; pictures in pins/pics, 300 MB beside the lists' own, which are never cleared.
+    pinCovers is a cover cache of its own (44 MB), so pins never push book covers out.
+  - pins_collage.go, pins_board.go: a list's collage, up to 30 pictures: Mosaic (the best of random slicings, least
+    cropped), Grid, Scrapbook; three shapes, spacing, corners, seven colours, title. Tap two pictures to swap them;
+    Bigger/Smaller, Take Off, Shuffle. Save Picture (Pictures/Margin Collages), On Lock Screen ("file:" wallpaper),
+    Full Screen. Drawn in the background from 460 px copies, dropped when the page is left.
+  - Speed: a page of pins is up to 8,300 rows. It's made exactly as tall as it needs (roomFor): made taller and cut
+    (done) cost twice the time. 25-33 ms on the PC in 32-bit.
+  - Tests: pins_test.go against a Pinterest of our own; `MARGIN_PINS_LIVE=1` (TestPinsLive) asks the real one and
+    takes the pictures. **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
       <= 40 MP), POST /upscale, the tablet enlarges it to fit 7680x4320 (portrait 4320x7680; 1080p = 4x

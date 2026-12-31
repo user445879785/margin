@@ -337,6 +337,7 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 	margin := on == "tab:home" || on == "tab:library" || on == "tab:store" || on == "tab:words"
 	playbox := strings.HasPrefix(on, "pbt:")
 	terminal := strings.HasPrefix(on, "tt:")
+	web := strings.HasPrefix(on, "brt:")
 	tabs := []tabItem{{id: "tab:margin", label: "Margin"}, {id: "tab:soma", label: "Soma"}, {id: "tab:playbox", label: "Playbox"},
 		{id: "tab:browser", label: "Browser"}, {id: "tab:settings", label: "Settings"}, {id: "tab:terminal", label: "Terminal"}}
 	widths := make([]int, len(tabs))
@@ -362,7 +363,7 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		if isl != nil && tabs[i].id == "tab:playbox" {
 			tabs[i].island = isl
 		}
-		if id := tabs[i].id; id == on || id == "tab:margin" && margin || id == "tab:playbox" && playbox || id == "tab:terminal" && terminal {
+		if id := tabs[i].id; id == on || id == "tab:margin" && margin || id == "tab:playbox" && playbox || id == "tab:terminal" && terminal || id == "tab:browser" && web {
 			mainOn = i
 		}
 		x += widths[i]
@@ -382,6 +383,8 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		if on == "pbt:downloads" { // opened from the Library
 			on = "pbt:library"
 		}
+	case web: // the web, and Pinterest (pins_ui.go)
+		names = []tabItem{{id: "brt:web", label: "Web"}, {id: "brt:pins", label: "Pinterest"}}
 	case terminal: // the Terminal's two tabs (termtabs.go)
 		names = []tabItem{{id: termTabIDs[termShell], label: "Shell"}, {id: termTabIDs[termClaude], label: "Claude"}}
 	}
@@ -565,8 +568,30 @@ func (c *console) booksTap(id string) bool {
 			c.pbRoot(c.pb.view)
 		}
 		c.setMode(modePlaybox)
-	case "tab:browser":
-		c.setMode(modeBrowser)
+	case "tab:browser": // the one of its two that was open last
+		switch {
+		case c.mode == modePins: // again: back to its top
+			c.pinDoneIfTyping()
+			c.pinRoot(c.pins.view)
+			c.setMode(modePins)
+		case c.lastWeb == modePins:
+			c.setMode(modePins)
+		default:
+			c.setMode(modeBrowser)
+		}
+	case "brt:web", "brt:pins":
+		if c.br.typing {
+			c.brDone(false)
+		}
+		if id == "brt:web" {
+			c.setMode(modeBrowser)
+			return true
+		}
+		c.pinDoneIfTyping()
+		if c.mode == modePins {
+			c.pinRoot(c.pins.view)
+		}
+		c.setMode(modePins)
 	case "tab:terminal":
 		c.setMode(modeTerminal)
 	case "tt:shell":

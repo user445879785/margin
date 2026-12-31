@@ -33,6 +33,8 @@ func (c *console) pageTyping() (string, bool) {
 		return c.pb.editing, true
 	case c.mode == modeBrowser && c.br.typing:
 		return c.br.editing, true
+	case c.mode == modePins && c.pins.typing:
+		return c.pins.editing, true
 	}
 	return "", false
 }
@@ -50,7 +52,7 @@ type typeBarCache struct {
 // typeBarKey says what the bar looks like apart from its text ("" = drawn whole each time).
 func (c *console) typeBarKey(text string) string {
 	if r, ok := c.inlineRect(); ok {
-		return fmt.Sprint("inline", r, apBG, apCard2, apLabel)
+		return fmt.Sprint("inline", r, c.inField.plain, apBG, apCard2, apLabel)
 	}
 	if c.composing() {
 		cm := c.somaUI.cmp

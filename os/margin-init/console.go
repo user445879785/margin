@@ -151,6 +151,9 @@ type console struct {
 	pc               pcUI          // Playbox's Podcasts tab (podcasts.go)
 	dl               dlUI          // Playbox's Downloads tab (downloads_tab.go)
 	br               browserUI     // the Browser tab (browser.go)
+	pins             pinsUI        // ...and Pinterest beside it (pins_ui.go)
+	lastWeb          mode          // which of the two the Browser tab opens
+	tapAt            image.Point   // where the last tap was, on the page
 	clients          map[net.Conn]bool
 }
 
@@ -215,6 +218,8 @@ func newConsole(s *Screen) (*console, error) {
 			c.pbKey(b)
 		} else if c.mode == modeBrowser {
 			c.brKey(b)
+		} else if c.mode == modePins {
+			c.pinKey(b)
 		} else {
 			c.storeKey(b)
 		}
@@ -225,7 +230,7 @@ func newConsole(s *Screen) (*console, error) {
 			}
 			c.somaUI.prompt = ""
 			c.store.typing, c.wui.edit, c.somaUI.typing, c.apps.typing, c.wifi.typing = false, false, false, false, false
-			c.pb.typing, c.br.typing = false, false
+			c.pb.typing, c.br.typing, c.pins.typing = false, false, false
 			c.showPage()
 		}
 	})
@@ -355,7 +360,8 @@ func (c *console) touchLoop() {
 					c.skb.touch(p)
 				case c.mode == modePlaybox && c.pb.typing && c.skb.visible && p.Y >= c.skb.y0:
 					c.skb.touch(p)
-				case c.mode == modeBrowser && c.br.typing && c.skb.visible && p.Y >= c.skb.y0:
+				case c.mode == modeBrowser && c.br.typing && c.skb.visible && p.Y >= c.skb.y0,
+					c.mode == modePins && c.pins.typing && c.skb.visible && p.Y >= c.skb.y0:
 					c.skb.touch(p)
 				case c.mode == modeReader && c.book != nil:
 					c.readerTouch(p)

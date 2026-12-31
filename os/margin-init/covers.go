@@ -46,15 +46,18 @@ type coverKey struct {
 }
 
 type coverCache struct {
-	mu      sync.Mutex
-	imgs    map[coverKey]*list.Element // values: *coverEntry
-	lru     *list.List                 // most recently drawn at the front
-	bytes   int
-	pending map[coverKey]bool
-	failed  map[string]*coverFail
-	sem     chan struct{}
-	loaded  func(url string) // called (without locks) when a cover is ready
-	tell    map[string]bool  // ...and when one of these can't be had: another takes its place (pxArt)
+	mu       sync.Mutex
+	imgs     map[coverKey]*list.Element // values: *coverEntry
+	lru      *list.List                 // most recently drawn at the front
+	bytes    int
+	pending  map[coverKey]bool
+	failed   map[string]*coverFail
+	sem      chan struct{}
+	loaded   func(url string) // called (without locks) when a cover is ready
+	dir      func() string    // where they're kept (nil: coverDir)
+	noScaled bool             // only as they came, not scaled too
+	max      int              // bytes in memory (0: coverMemBytes)
+	tell     map[string]bool  // ...and when one of these can't be had: another takes its place (pxArt)
 }
 
 type coverEntry struct {
@@ -93,6 +96,20 @@ func newCoverCache() *coverCache {
 		failed: map[string]*coverFail{}, sem: make(chan struct{}, 5)}
 }
 
+func (cc *coverCache) folder() string {
+	if cc.dir != nil {
+		return cc.dir()
+	}
+	return coverDir
+}
+
+func (cc *coverCache) room() int {
+	if cc.max > 0 {
+		return cc.max
+	}
+	return coverMemBytes
+}
+
 // waiting: url failed and isn't to be asked for again yet. Caller holds cc.mu.
 func (cc *coverCache) waiting(url string) bool {
 	f := cc.failed[url]
@@ -111,7 +128,7 @@ func (cc *coverCache) warm(k coverKey) bool {
 	if in {
 		return true
 	}
-	img := readScaled(coverDir, k)
+	img := readScaled(cc.folder(), k)
 	if img == nil {
 		return false
 	}
@@ -140,7 +157,7 @@ func (cc *coverCache) get(url string, w, h int) *image.RGBA {
 		return nil
 	}
 	cc.mu.Unlock()
-	dir := coverDir // the folder when asked, even if it changes while this loads
+	dir := cc.folder() // the folder when asked, even if it changes while this loads
 	if img := readScaled(dir, k); img != nil {
 		cc.mu.Lock()
 		cc.keep(k, img)
@@ -179,7 +196,7 @@ func (cc *coverCache) keepCold(k coverKey, img *image.RGBA) {
 	if cc.imgs[k] != nil {
 		return
 	}
-	if cc.bytes+len(img.Pix) > coverMemBytes {
+	if cc.bytes+len(img.Pix) > cc.room() {
 		return // memory is full of covers drawn: they matter more
 	}
 	cc.imgs[k] = cc.lru.PushBack(&coverEntry{k, img})
@@ -188,7 +205,7 @@ func (cc *coverCache) keepCold(k coverKey, img *image.RGBA) {
 
 func (cc *coverCache) add(img *image.RGBA) {
 	cc.bytes += len(img.Pix)
-	for cc.bytes > coverMemBytes && cc.lru.Len() > 1 {
+	for cc.bytes > cc.room() && cc.lru.Len() > 1 {
 		old := cc.lru.Back().Value.(*coverEntry)
 		cc.lru.Remove(cc.lru.Back())
 		delete(cc.imgs, old.k)
@@ -222,7 +239,9 @@ func (cc *coverCache) load(dir string, k coverKey) {
 	} else {
 		delete(cc.failed, k.url)
 		cc.keep(k, img)
-		writeScaled(dir, k, img)
+		if !cc.noScaled {
+			writeScaled(dir, k, img)
+		}
 	}
 	loaded, told := cc.loaded, cc.tell[k.url]
 	delete(cc.tell, k.url)
@@ -295,7 +314,11 @@ func writeScaled(dir string, k coverKey, img *image.RGBA) {
 func loadCover(dir, url string, w, h int) (*image.RGBA, error) {
 	file := filepath.Join(dir, hash(url))
 	b, err := os.ReadFile(file)
-	if strings.HasPrefix(url, "epub:") { // a book on the tablet: the cover is inside it
+	if p, ok := strings.CutPrefix(url, "file:"); ok { // a picture on the tablet (a collage)
+		if b, err = os.ReadFile(p); err != nil {
+			return nil, &coverNotPicture{err.Error()}
+		}
+	} else if strings.HasPrefix(url, "epub:") { // a book on the tablet: the cover is inside it
 		path, inside, _ := strings.Cut(strings.TrimPrefix(url, "epub:"), "#")
 		eb, err := epub.Open(path)
 		if err != nil {

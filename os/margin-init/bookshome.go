@@ -417,7 +417,7 @@ func (c *console) coverLoaded(url string) {
 				c.drawLock()
 			}
 		})
-	case c.mode == modeBooksHome || c.mode == modePlaybox:
+	case c.mode == modeBooksHome || c.mode == modePlaybox || c.mode == modePins:
 		c.coverArrived(url)
 	case c.mode == modeVideo:
 	case c.mode == modeStore:
@@ -478,7 +478,7 @@ func (c *console) coverArrived(url string) {
 func (c *console) paintArrived() {
 	arrived := c.arrived
 	c.arrived = nil
-	if (c.mode != modeBooksHome && c.mode != modePlaybox) || !c.screenOn || c.locked || c.page == nil || len(arrived) == 0 {
+	if (c.mode != modeBooksHome && c.mode != modePlaybox && c.mode != modePins) || !c.screenOn || c.locked || c.page == nil || len(arrived) == 0 {
 		return // drawn with the covers next time Home is
 	}
 	if c.sc.drag && !c.sc.gpuOn { // the processor is following a finger: after it lifts

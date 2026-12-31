@@ -21,8 +21,13 @@ type wallpaper struct {
 	ID, Author string
 }
 
-// wallURL is a photo at w x h.
-func wallURL(id string, w, h int) string { return fmt.Sprintf("%s/id/%s/%d/%d", picsumBase, id, w, h) }
+// wallURL is a photo at w x h; a picture on the tablet (a collage) is "file:" and its path.
+func wallURL(id string, w, h int) string {
+	if strings.HasPrefix(id, "file:") {
+		return id
+	}
+	return fmt.Sprintf("%s/id/%s/%d/%d", picsumBase, id, w, h)
+}
 
 type wallState struct {
 	items   []wallpaper

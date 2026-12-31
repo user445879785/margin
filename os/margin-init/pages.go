@@ -35,6 +35,7 @@ const (
 	modePlaybox // Playbox: films and series from add-ons, torrents (playbox.go)
 	modeVideo   // a film playing, full screen (video.go)
 	modeBrowser // the web browser (browser.go)
+	modePins    // Pinterest, beside it (pins_ui.go)
 )
 
 type button struct {

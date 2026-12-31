@@ -20,13 +20,18 @@ type inlineField struct {
 	x      int             // where its text starts
 	header int             // the page's fixed header (rows above it don't scroll)
 	dark   bool            // on one of Playbox's black pages (pbx_ui.go)
+	plain  bool            // no magnifier: a name, not a search
 }
 
 // inlineRect is the field on the screen, when typing into it in place and it shows whole
 // between the status bar and the keyboard.
 func (c *console) inlineRect() (image.Rectangle, bool) {
 	f := c.inField
-	if c.mode != modePlaybox || !c.pb.typing || f.field != c.pb.field || f.mode != c.mode || f.r.Empty() || c.page == nil {
+	typing, field := c.mode == modePlaybox && c.pb.typing, c.pb.field
+	if c.mode == modePins {
+		typing, field = c.pins.typing, c.pins.field
+	}
+	if !typing || f.field != field || f.mode != c.mode || f.r.Empty() || c.page == nil {
 		return image.Rectangle{}, false
 	}
 	y := c.barH + f.r.Min.Y
@@ -51,7 +56,9 @@ func (c *console) inlineBare(img *image.RGBA) {
 	if c.inField.dark {
 		ui.Fill(img, r, pxBlack)
 		ui.RoundRect(img, r, 24, pxPill)
-		iconMagnifier(img, r.Min.X+42, (r.Min.Y+r.Max.Y)/2, pxGrey)
+		if !c.inField.plain {
+			iconMagnifier(img, r.Min.X+42, (r.Min.Y+r.Max.Y)/2, pxGrey)
+		}
 		return
 	}
 	ui.Fill(img, r, apBG)

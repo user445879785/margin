@@ -63,7 +63,7 @@ type brPage struct {
 const (
 	brPartH   = 6500 // rows of a page drawn at a time
 	brToolH   = 104  // the toolbar under the tab bar
-	brTopH    = tabsH + brToolH
+	brTopH    = marginTabsH + brToolH
 	brStart   = "about:start"
 	brSearch  = "https://html.duckduckgo.com/html/?q="
 	brUA      = "Mozilla/5.0 (Linux; Android 4.2.2; Condor TRA-901G) AppleWebKit/537.36 (KHTML, like Gecko) Mobile Safari/537.36 Margin"
@@ -525,12 +525,12 @@ func (c *console) browserPage() *page {
 	img := canvas(w, h)
 	ui.Fill(img, img.Rect, apBG)
 	p := &page{img: img}
-	c.booksTabs(p, "tab:browser")
+	c.booksTabs(p, "brt:web")
 	p.header = brTopH
 	btn := func(id string, r image.Rectangle) { p.buttons = append(p.buttons, button{id, r}) }
 
 	// The toolbar: back, forward, reload, the address, text size, favourite.
-	y0 := tabsH
+	y0 := marginTabsH
 	ui.Fill(img, image.Rect(0, y0, w, brTopH), apBG)
 	cy := y0 + brToolH/2
 	backCol, fwdCol := apBlue, apBlue
@@ -650,7 +650,7 @@ func (c *console) brStartPage(p *page, y int) {
 	pr := image.Rect(mx, y, w-mx, y+130)
 	ui.RoundRect(img, pr, radiusCard, rgb(0xe60023))
 	apText(img, f.title, pr.Min.X+40, pr.Min.Y+62, rgb(0xffffff), "Pinterest")
-	apText(img, f.caption, pr.Min.X+40, pr.Min.Y+102, rgb(0xffffff), "Open pinterest.com")
+	apText(img, f.caption, pr.Min.X+40, pr.Min.Y+102, rgb(0xffffff), "Explore, your lists and collages")
 	p.buttons = append(p.buttons, button{"br:pinterest", pr})
 	y += 170
 	apText(img, f.title, mx, y+40, apLabel, "Favourites")
@@ -803,7 +803,8 @@ func (c *console) browserTap(id string) bool {
 		}
 		c.skb.visible = true
 	case id == "br:pinterest":
-		c.brGo("https://www.pinterest.com/")
+		c.setMode(modePins)
+		return true
 	case id == "br:back":
 		if len(br.back) > 0 {
 			if pg != nil {
