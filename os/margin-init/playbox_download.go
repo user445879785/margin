@@ -140,7 +140,7 @@ func (d *httpDownload) run(ctx context.Context, changed func()) error {
 		d.onSaved(dst)
 		return nil
 	}
-	pbLib.addDownload(pbDownload{Path: dst, Name: strings.TrimSuffix(filepath.Base(dst), ext), ID: d.meta.ID, Type: d.meta.Type, Poster: d.meta.Poster, Added: time.Now()})
+	pbLib.addDownload(pbDownload{Path: dst, Name: strings.TrimSuffix(filepath.Base(dst), ext), ID: d.meta.ID, Episode: d.meta.episode, Type: d.meta.Type, Poster: d.meta.Poster, Added: time.Now()})
 	return nil
 }
 

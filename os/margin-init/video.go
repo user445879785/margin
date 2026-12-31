@@ -77,6 +77,7 @@ type videoReq struct {
 	chapters   []ytChapter            // marks on the timeline
 	segs       []sbSegment            // sponsor segments skipped (SponsorBlock)
 	segsGet    func() []sbSegment     // asks for them, off the screen's lock
+	hasNext    bool                   // another episode comes after this one
 	onEnd      func()                 // after the end: the next in Up Next
 	onPos      func(pos, dur float64) // where it is, every 10 s and at the end (podcast places)
 	yt         ytVideo                // YouTube: the video (its channel, for the comments panel and the mini player)
@@ -1783,7 +1784,7 @@ func (c *console) videoSavePos() {
 		go f(pos, dur)
 	}
 	if it.ID != "" {
-		go pbLib.played(it, ep, label, pos, dur)
+		go pbLib.record(it, ep, label, pos, dur, v.req.hasNext)
 	}
 }
 

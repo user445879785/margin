@@ -157,9 +157,9 @@ func (c *console) viewKeyOf() string {
 		if pb.typing {
 			return ""
 		}
-		sel := ""
-		if pb.sel != nil {
-			sel = fmt.Sprintf("%p|%d", pb.sel, pb.sel.season)
+		sel := c.pbViewName()
+		if sel == "" {
+			return ""
 		}
 		if pb.view == "nowplaying" || pb.view == "downloads" { // they move all the time
 			return ""
@@ -177,7 +177,7 @@ func (c *console) viewKeyOf() string {
 			}
 			pc += fmt.Sprintf("|%s|%s|%d", c.pc.show, c.pc.query, c.pc.limit)
 		}
-		k = fmt.Sprintf("playbox|%s|%s|%s|%v|%s|%s", pb.view, pb.query, sel, pb.libEdit, yt, pc)
+		k = fmt.Sprintf("playbox|%s|%s|%s|%s", pb.view, sel, yt, pc)
 	case modeBrowser:
 		br := &c.br
 		if br.typing || br.loading != "" {

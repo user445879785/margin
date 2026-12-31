@@ -275,7 +275,9 @@ func (c *console) dlPage() *page {
 	ui.Fill(img, img.Rect, apBG)
 	p := &page{img: img}
 	c.booksTabs(p, "pbt:downloads")
-	apText(img, f.largeTitle, mx, 238, apLabel, "Downloads")
+	iconBack(img, mx, 216, apLabel) // it was opened from the Library
+	apText(img, f.largeTitle, mx+50, 238, apLabel, "Downloads")
+	p.buttons = append(p.buttons, button{"pb:dlback", image.Rect(0, 160, 480, 270)})
 	d := &c.dl
 	d.page, d.keys, d.stops = p, dlKeys(rows), nil
 	d.rowY, d.texts = d.rowY[:0], d.texts[:0]
@@ -368,7 +370,7 @@ func (c *console) dlTicker() {
 func (c *console) dlRefresh() {
 	d := &c.dl
 	pb := &c.pb
-	if c.mode != modePlaybox || pb.view != "downloads" || pb.sel != nil || pb.typing || !c.screenOn || c.locked ||
+	if c.mode != modePlaybox || pb.view != "downloads" || !c.pbTop() || pb.typing || !c.screenOn || c.locked ||
 		c.page == nil || c.page != d.page || c.sc.drag {
 		return
 	}

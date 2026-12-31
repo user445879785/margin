@@ -81,6 +81,7 @@ type tjob struct {
 	shown    tstatus // the latest status, kept by pollStatus for the screens (under e.mu)
 	hasShown bool
 	readyAt  time.Time // when its details came (run)
+	started2 bool      // the film's start came whole (status)
 	dumped   bool      // torrent-status.txt written for it (diagnosePeers)
 }
 
@@ -92,6 +93,7 @@ type tstatus struct {
 	Done, Size        int64   // the film's file
 	Name, Err, Saved  string
 	Elapsed           time.Duration
+	Start             float64  // how much of the first and last MB (what Play waits for) is here, 0 to 1
 	Got               int64    // useful bytes received from peers so far (any file)
 	Diag              peerDiag // what the connected peers do (diagnosePeers, every 2 s)
 }
@@ -297,21 +299,74 @@ func (e *torrentEngine) run(j *tjob) {
 	}
 }
 
-// prioritizeEnds asks for the first and last few MB of the file before anything else.
-func prioritizeEnds(t *torrent.Torrent, f *torrent.File) {
+// endPieces are the pieces of the file's first and last few MB.
+func endPieces(t *torrent.Torrent, f *torrent.File) []int {
 	info := t.Info()
 	if info == nil || info.PieceLength <= 0 {
-		return
+		return nil
 	}
 	pl := info.PieceLength
 	head := max(int64(4<<20)/pl, 1)
 	tail := max(int64(2<<20)/pl, 1)
 	b, e := int64(f.BeginPieceIndex()), int64(f.EndPieceIndex())
-	for i := b; i < min(b+head, e); i++ {
-		t.Piece(int(i)).SetPriority(torrent.PiecePriorityHigh)
+	var out []int
+	for i := b; i < e; i++ {
+		if i < b+head || i >= e-tail {
+			out = append(out, int(i))
+		} else if i < e-tail {
+			i = e - tail - 1
+		}
 	}
-	for i := max(e-tail, b); i < e; i++ {
-		t.Piece(int(i)).SetPriority(torrent.PiecePriorityHigh)
+	return out
+}
+
+// prioritizeEnds asks for the first and last few MB of the file before anything else.
+func prioritizeEnds(t *torrent.Torrent, f *torrent.File) {
+	for _, i := range endPieces(t, f) {
+		t.Piece(i).SetPriority(torrent.PiecePriorityHigh)
+	}
+}
+
+// startShare is how much of a file's ends is here: what a film needs to open at once.
+func (e *torrentEngine) startShare(j *tjob, t *torrent.Torrent, f *torrent.File) float64 {
+	e.mu.Lock()
+	whole := j.started2
+	e.mu.Unlock()
+	if whole {
+		return 1
+	}
+	pieces := endPieces(t, f)
+	if len(pieces) == 0 {
+		return 0
+	}
+	var all, missing int64
+	for _, i := range pieces {
+		all += t.Piece(i).Info().Length()
+		missing += t.PieceBytesMissing(i)
+	}
+	if missing > 0 && all > 0 {
+		return min(1-float64(missing)/float64(all), 0.9999)
+	}
+	e.mu.Lock()
+	j.started2 = true
+	e.mu.Unlock()
+	return 1
+}
+
+// readAhead asks for the n bytes after a film's start too, before anyone plays it.
+func (e *torrentEngine) readAhead(j *tjob, n int64) {
+	e.mu.Lock()
+	t, f := j.t, j.file
+	live := j.state == "ready"
+	e.mu.Unlock()
+	if !live || f == nil || t.Info() == nil {
+		return
+	}
+	b := f.BeginPieceIndex()
+	for i := b; i < min(b+int(n/t.Info().PieceLength)+1, f.EndPieceIndex()); i++ {
+		if p := t.Piece(i); p.State().Priority == torrent.PiecePriorityNone {
+			p.SetPriority(torrent.PiecePriorityNormal)
+		}
 	}
 }
 
@@ -383,7 +438,7 @@ func (e *torrentEngine) finishDownload(j *tjob) {
 		return
 	}
 	os.RemoveAll(filepath.Join(torrentCacheDir, j.hash))
-	pbLib.addDownload(pbDownload{Path: dst, Name: name, ID: j.meta.ID, Type: j.meta.Type, Poster: j.meta.Poster, Added: time.Now()})
+	pbLib.addDownload(pbDownload{Path: dst, Name: name, ID: j.meta.ID, Episode: j.meta.episode, Type: j.meta.Type, Poster: j.meta.Poster, Added: time.Now()})
 	e.mu.Lock()
 	j.state, j.saved = "saved", dst
 	e.mu.Unlock()
@@ -554,6 +609,7 @@ func (e *torrentEngine) status(j *tjob) tstatus {
 			st.Done = st.Size
 		} else {
 			st.Done = f.BytesCompleted()
+			st.Start = e.startShare(j, t, f)
 		}
 	} else if t != nil {
 		st.Name = t.Name()

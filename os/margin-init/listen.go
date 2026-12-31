@@ -522,7 +522,7 @@ func (c *console) listenRedraw(all bool) {
 		return
 	}
 	a.shownSec = sec
-	if c.mode == modePlaybox && c.pb.view == "nowplaying" && c.pb.sel == nil && !c.pb.typing {
+	if c.mode == modePlaybox && c.pb.view == "nowplaying" && c.pbTop() && !c.pb.typing {
 		if all || c.page == nil || !c.npTimeStrip() {
 			c.showPage()
 		}
@@ -988,7 +988,7 @@ func (c *console) queueNext() func() {
 		}
 		if !next.Video { // sound alone: back to Playbox's Now Playing, and it plays there
 			c.closeVideo()
-			c.pb.view, c.pb.sel = "nowplaying", nil
+			c.pbRoot("nowplaying")
 			c.listen(next)
 			c.setMode(modePlaybox)
 			return

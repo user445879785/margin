@@ -326,6 +326,7 @@ type tabItem struct {
 	id, label string
 	r         image.Rectangle
 	icon      bool          // the search pill
+	lucide    string        // a symbol in place of its name
 	island    *listenPlayer // the Playbox tab while something plays (listen.go)
 }
 
@@ -373,15 +374,30 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		names = []tabItem{{id: "tab:home", label: "Home"}, {id: "tab:library", label: "Library"}, {id: "tab:store", label: "Store"}, {id: "tab:words", label: "Words"}}
 		search = "tab:search"
 	case playbox:
-		names = []tabItem{{id: "pbt:discover", label: "Films"}, {id: "pbt:youtube", label: "YouTube"}, {id: "pbt:podcasts", label: "Podcasts"},
-			{id: "pbt:library", label: "Library"}, {id: "pbt:downloads", label: "Downloads"}, {id: "pbt:addons", label: "Add-ons"}, {id: "pbt:settings", label: "Settings"}}
-		search = "pb:search"
+		names = []tabItem{{id: "pbt:discover", label: "Home"}, {id: "pbt:search", label: "Search"}, {id: "pbt:lists", label: "Lists"}, {id: "pbt:library", label: "Library"},
+			{id: "pbt:addons", label: "Add-ons"}, {id: "pbt:youtube", label: "YouTube"}, {id: "pbt:podcasts", label: "Podcasts"}, {id: "pbt:settings", lucide: "settings"}}
+		if on == "pbt:youtube" || on == "pbt:podcasts" {
+			search = "pb:search"
+		}
+		if on == "pbt:downloads" { // opened from the Library
+			on = "pbt:library"
+		}
 	case terminal: // the Terminal's two tabs (termtabs.go)
 		names = []tabItem{{id: termTabIDs[termShell], label: "Shell"}, {id: termTabIDs[termClaude], label: "Claude"}}
 	}
-	sx := 48
+	sx, pad := 48, 48
+	if playbox { // more tabs than the others: closer when they don't fit
+		total := 48 + 78 + 12*len(names)
+		for _, t := range names {
+			total += ui.TextWidth(f.caption, t.label)
+		}
+		pad = min(pad, (c.s.W-48-total)/len(names))
+	}
 	for _, t := range names {
-		w := ui.TextWidth(f.caption, t.label) + 48
+		w := ui.TextWidth(f.caption, t.label) + pad
+		if t.lucide != "" {
+			w = 66
+		}
 		t.r = image.Rect(sx, subTop, sx+w, subBot)
 		if t.id == on {
 			subOn = len(sub)
@@ -433,6 +449,10 @@ func drawTabs(img *image.RGBA, main, sub []tabItem, mainPill, subPill *image.Rec
 	for _, t := range sub {
 		if t.icon {
 			iconMagnifier(img, (t.r.Min.X+t.r.Max.X)/2, (t.r.Min.Y+t.r.Max.Y)/2, apLabel)
+			continue
+		}
+		if t.lucide != "" {
+			lucideIcon(img, t.lucide, (t.r.Min.X+t.r.Max.X)/2, (t.r.Min.Y+t.r.Max.Y)/2, 32, apLabel)
 			continue
 		}
 		face := f.caption
@@ -536,14 +556,13 @@ func (c *console) booksTap(id string) bool {
 		return c.npTap(id)
 	case "tab:playbox":
 		if c.islandOn() != nil { // the island: it opens Now Playing
-			c.pb.view, c.pb.sel, c.yt.sel, c.yt.channel, c.pc.show, c.pc.ep = "nowplaying", nil, nil, "", "", nil
-			c.setScroll(modePlaybox, 0)
+			c.yt.sel, c.yt.channel, c.pc.show, c.pc.ep = nil, "", "", nil
+			c.pbRoot("nowplaying")
 			c.setMode(modePlaybox)
 			return true
 		}
-		if c.mode == modePlaybox && c.pb.sel != nil { // Playbox again: back to its tab's top
-			c.pb.sel = nil
-			c.setScroll(modePlaybox, 0)
+		if c.mode == modePlaybox && !c.pbTop() { // Playbox again: back to its tab's top
+			c.pbRoot(c.pb.view)
 		}
 		c.setMode(modePlaybox)
 	case "tab:browser":

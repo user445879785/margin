@@ -54,6 +54,7 @@ type coverCache struct {
 	failed  map[string]*coverFail
 	sem     chan struct{}
 	loaded  func(url string) // called (without locks) when a cover is ready
+	tell    map[string]bool  // ...and when one of these can't be had: another takes its place (pxArt)
 }
 
 type coverEntry struct {
@@ -223,9 +224,10 @@ func (cc *coverCache) load(dir string, k coverKey) {
 		cc.keep(k, img)
 		writeScaled(dir, k, img)
 	}
-	loaded := cc.loaded
+	loaded, told := cc.loaded, cc.tell[k.url]
+	delete(cc.tell, k.url)
 	cc.mu.Unlock()
-	if loaded != nil && err == nil {
+	if loaded != nil && (err == nil || told) {
 		loaded(k.url)
 	}
 }

@@ -3,8 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"image"
-	"image/draw"
 	"log"
 	"net/url"
 	"os"
@@ -14,8 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"margin-init/ui"
 )
 
 // The add-on store: every Stremio add-on Playbox can use, from the public add-on lists
@@ -36,6 +32,10 @@ type storeAddon struct {
 	URL      string        `json:"transportUrl"`
 	Manifest addonManifest `json:"manifest"`
 	From     string        `json:"from,omitempty"` // the list it came from (host)
+
+	Stars      int      `json:"stars,omitempty"` // how many members of stremio-addons.net starred it
+	Categories []string `json:"categories,omitempty"`
+	NSFW       bool     `json:"nsfw,omitempty"`
 }
 
 type addonCatalogue struct {
@@ -52,13 +52,14 @@ var addonCat = &addonCatalogue{}
 
 // pbStoreUI is the store page's state.
 type pbStoreUI struct {
-	cat   string       // "" all, "sources", "catalogs", "subtitles"
+	cat   string       // one of storeCats ("" = all)
+	sort  string       // "" the most stars first, "name"
 	limit int          // entries shown (Show more adds)
 	shown []storeAddon // by button number
 	note  string       // a message under the list (how to set one up)
 }
 
-func (ac *addonCatalogue) path() string { return filepath.Join(playboxDir, "addon-catalogue.json") }
+func (ac *addonCatalogue) path() string { return filepath.Join(playboxDir, "addon-store.json") }
 
 // snapshot gives the list, reading the tablet's copy the first time, and starts a refresh
 // in the background when it's older than a day. done is called (not under any lock) when a
@@ -99,9 +100,11 @@ func (ac *addonCatalogue) refresh(done func()) {
 			srcs = append(srcs, src{a.Base + "/addon_catalog/" + url.PathEscape(c.Type) + "/" + url.PathEscape(c.ID) + ".json", a.Manifest.Name})
 		}
 	}
-	out := make([][]storeAddon, len(srcs))
+	out := make([][]storeAddon, len(srcs)+1)
 	errs := make([]error, len(srcs))
 	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); out[len(srcs)] = fetchStars() }()
 	for i, s := range srcs {
 		wg.Add(1)
 		go func() {
@@ -171,27 +174,112 @@ func parseAddonList(raw []byte) ([]storeAddon, error) {
 	return obj.Addons, err
 }
 
-// mergeAddonLists keeps each add-on once (by address), drops adult ones, the ones Playbox
-// can't use and the ones with no address, and sorts the rest: the ones that bring sources
-// first (what makes films play), then by name.
+// addonStarsURL is stremio-addons.net's list, with its members' stars and its categories.
+var addonStarsURL = "https://stremio-addons.net/api/v0/addons?limit=100&page="
+
+// fetchStars reads it page by page; what came before a problem is kept.
+func fetchStars() []storeAddon {
+	if addonStarsURL == "" {
+		return nil
+	}
+	page := func(n int) (rows []storeAddon, pages int, err error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var ans struct {
+			Addons     json.RawMessage `json:"addons"`
+			Data       json.RawMessage `json:"data"`
+			Pagination struct {
+				TotalPages int `json:"totalPages"`
+			} `json:"pagination"`
+		}
+		if err := getJSON(ctx, addonStarsURL+strconv.Itoa(n), &ans); err != nil {
+			return nil, 0, err
+		}
+		raw := ans.Addons
+		if len(raw) == 0 {
+			raw = ans.Data
+		}
+		var list []json.RawMessage
+		json.Unmarshal(raw, &list)
+		for _, one := range list { // one odd row doesn't lose the others
+			var r struct {
+				URL        string        `json:"manifestUrl"`
+				Manifest   addonManifest `json:"manifest"`
+				Stars      int           `json:"stars"`
+				NSFW       bool          `json:"nsfw"`
+				Categories []struct {
+					Name string `json:"name"`
+				} `json:"categories"`
+			}
+			if json.Unmarshal(one, &r) != nil || r.URL == "" {
+				continue
+			}
+			a := storeAddon{URL: r.URL, Manifest: r.Manifest, Stars: r.Stars, NSFW: r.NSFW, From: "stremio-addons.net"}
+			for _, c := range r.Categories {
+				a.Categories = append(a.Categories, c.Name)
+			}
+			rows = append(rows, a)
+		}
+		return rows, ans.Pagination.TotalPages, nil
+	}
+	out, pages, err := page(1)
+	for n := 2; n <= min(pages, 30) && err == nil; n++ {
+		var rows []storeAddon
+		rows, _, err = page(n)
+		out = append(out, rows...)
+	}
+	log.Printf("playbox: add-on stars: %d add-ons (err %v)", len(out), err)
+	return out
+}
+
+// mergeAddonLists keeps each add-on once (by address), drops the ones Playbox can't use and
+// the ones with no address, and sorts the rest: the most starred first, then the ones that
+// bring sources (what makes films play), then by name. Adult ones stay, marked: the store
+// shows them only when asked to.
 func mergeAddonLists(lists ...[]storeAddon) []storeAddon {
-	seen := map[string]bool{}
+	seen := map[string]int{}
+	byID := map[string]storeAddon{}
 	var out []storeAddon
 	for _, l := range lists {
 		for _, a := range l {
 			base := addonBase(a.URL)
-			if base == "" || seen[base] || a.Manifest.BehaviorHints.Adult || a.Manifest.Name == "" || len(addonKinds(a.Manifest)) == 0 {
+			if a.Manifest.ID != "" && a.Stars > byID[a.Manifest.ID].Stars {
+				byID[a.Manifest.ID] = a
+			}
+			if base == "" || a.Manifest.Name == "" || len(addonKinds(a.Manifest)) == 0 {
+				continue
+			}
+			if k, ok := seen[base]; ok {
+				if a.Stars > out[k].Stars {
+					out[k].Stars = a.Stars
+				}
+				if len(out[k].Categories) == 0 {
+					out[k].Categories = a.Categories
+				}
+				out[k].NSFW = out[k].NSFW || a.NSFW
 				continue
 			}
 			if u, err := url.Parse(base); err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 				continue
 			}
-			seen[base] = true
+			seen[base] = len(out)
 			a.URL = base + "/manifest.json"
 			out = append(out, a)
 		}
 	}
+	for i := range out { // the same add-on at another address shares its stars
+		if b, ok := byID[out[i].Manifest.ID]; ok && out[i].Stars == 0 {
+			out[i].Stars = b.Stars
+			if len(out[i].Categories) == 0 {
+				out[i].Categories = b.Categories
+			}
+			out[i].NSFW = out[i].NSFW || b.NSFW
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Stars != out[j].Stars {
+			return out[i].Stars > out[j].Stars
+		}
 		si, sj := out[i].Manifest.has("stream", "", ""), out[j].Manifest.has("stream", "", "")
 		if si != sj {
 			return si
@@ -221,191 +309,6 @@ func addonKinds(m addonManifest) []string {
 	return k
 }
 
-// addonInCat: the add-on belongs to the store's chip.
-func addonInCat(m addonManifest, cat string) bool {
-	if cat == "" {
-		return true
-	}
-	for _, k := range addonKinds(m) {
-		switch {
-		case cat == "sources" && k == "Sources",
-			cat == "catalogs" && (k == "Catalogs" || k == "Details"),
-			cat == "subtitles" && k == "Subtitles":
-			return true
-		}
-	}
-	return false
-}
-
-// discoverTypes are the content types Discover's rows hold, when there are more than films and
-// series (then each gets a chip); nil otherwise.
-func discoverTypes(secs []pbSection) []string {
-	var types []string
-	seen := map[string]bool{}
-	extra := false
-	for _, s := range secs {
-		if s.typ == "" || seen[s.typ] {
-			continue
-		}
-		seen[s.typ] = true
-		types = append(types, s.typ)
-		if s.typ != "movie" && s.typ != "series" {
-			extra = true
-		}
-	}
-	if !extra {
-		return nil
-	}
-	return types
-}
-
-// pbStoreSection draws the catalogue part of the store page from y and gives the y after it.
-func (c *console) pbStoreSection(p *page, y int, q, busy string) int {
-	f := apple()
-	pb := &c.pb
-	img := p.img
-	w, mx := c.s.W, pageGutter
-	list, loading, errText := addonCat.snapshot(func() {
-		drawMu.Lock()
-		defer drawMu.Unlock()
-		if c.mode == modePlaybox && c.pb.view == "addons" && c.pb.sel == nil {
-			c.pbRedraw()
-		}
-	})
-	var match []storeAddon
-	for _, a := range list {
-		m := a.Manifest
-		if !addonInCat(m, pb.store.cat) {
-			continue
-		}
-		if q != "" && !strings.Contains(strings.ToLower(m.Name+" "+m.Description+" "+strings.Join(addonKinds(m), " ")+" "+strings.Join(m.Types, " ")), q) {
-			continue
-		}
-		match = append(match, a)
-	}
-	title := "All Add-ons"
-	if len(match) > 0 {
-		title += " (" + strconv.Itoa(len(match)) + ")"
-	}
-	apText(img, f.title, mx, y+50, apLabel, title)
-	y += 80
-	segmented(p, image.Rect(mx, y, w-mx, y+80),
-		[]string{"pb:store:cat:", "pb:store:cat:sources", "pb:store:cat:catalogs", "pb:store:cat:subtitles"},
-		[]string{"All", "Sources", "Catalogs", "Subtitles"}, "pb:store:cat:"+pb.store.cat, apBG, apLabel)
-	y += 110
-	switch {
-	case len(list) == 0 && loading:
-		for k := 0; k < 3; k++ {
-			ui.RoundRect(img, image.Rect(mx, y, w-mx, y+150), radiusCard, apCard2)
-			y += 166
-		}
-	case len(list) == 0:
-		apText(img, f.callout, mx, y+40, apSecondary, errText)
-		r := image.Rect(mx, y+80, mx+300, y+170)
-		ui.RoundRect(img, r, 45, apBlue)
-		apTextCenter(img, f.headline, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, apOnBlue, "Try Again")
-		p.buttons = append(p.buttons, button{"pb:store:retry", r})
-		y += 200
-	case len(match) == 0:
-		apText(img, f.callout, mx, y+40, apSecondary, "No add-on matches.")
-		y += 90
-	}
-	if pb.store.limit <= 0 {
-		pb.store.limit = 30
-	}
-	pb.store.shown = pb.store.shown[:0]
-	for i, a := range match {
-		if i >= pb.store.limit {
-			break
-		}
-		m := a.Manifest
-		k := len(pb.store.shown)
-		pb.store.shown = append(pb.store.shown, a)
-		r := image.Rect(mx, y, w-mx, y+170)
-		ui.RoundRect(img, r, radiusCard, apCard)
-		ir := image.Rect(r.Min.X+24, r.Min.Y+37, r.Min.X+120, r.Min.Y+133)
-		drawAddonLogo(img, ir, m)
-		x := ir.Max.X + 26
-		tw := r.Max.X - 260 - x
-		apText(img, f.headline, x, r.Min.Y+50, apLabel, clip(f.headline, m.Name, tw))
-		line := strings.Join(addonKinds(m), " · ")
-		var tl []string
-		for _, t := range m.Types {
-			if len(tl) == 3 {
-				break
-			}
-			tl = append(tl, typeLabel(t))
-		}
-		if len(tl) > 0 {
-			line += "  —  " + strings.Join(tl, ", ")
-		}
-		apText(img, f.caption, x, r.Min.Y+90, apBlue, clip(f.caption, line, tw))
-		apText(img, f.caption, x, r.Min.Y+130, apSecondary, clip(f.caption, strings.Join(strings.Fields(m.Description), " "), tw))
-		br := image.Rect(r.Max.X-230, r.Min.Y+50, r.Max.X-24, r.Min.Y+120)
-		installed := addons.isInstalled(a.URL)
-		label, bg, fg, id := "Install", apBlue, apOnBlue, "pb:store:i:"+strconv.Itoa(k)
-		switch {
-		case installed:
-			label, bg, fg, id = "Installed", apCard2, apSecondary, ""
-		case busy == addonBase(a.URL):
-			label, bg, fg, id = "Installing…", apCard2, apSecondary, ""
-		case m.BehaviorHints.ConfigurationRequired:
-			label, bg, fg, id = "Set Up", apCard2, apBlue, "pb:store:set:"+strconv.Itoa(k)
-		case busy != "":
-			id = ""
-		}
-		ui.RoundRect(img, br, 35, bg)
-		apTextCenter(img, f.headline, (br.Min.X+br.Max.X)/2, (br.Min.Y+br.Max.Y)/2, fg, label)
-		if id != "" {
-			p.buttons = append(p.buttons, button{id, br})
-		}
-		y += 186
-	}
-	if len(match) > pb.store.limit {
-		r := image.Rect(mx, y, w-mx, y+96)
-		ui.RoundRect(img, r, radiusCard, apCard)
-		apTextCenter(img, f.headline, w/2, (r.Min.Y+r.Max.Y)/2, apBlue, "Show "+strconv.Itoa(min(30, len(match)-pb.store.limit))+" More")
-		p.buttons = append(p.buttons, button{"pb:store:more", r})
-		y += 120
-	}
-	if pb.store.note != "" {
-		y = drawParagraphs(img, f.callout, pb.store.note, mx, y+10, w-2*mx, 44, y+400, apSecondary) + 20
-	}
-	return y
-}
-
-// pbStoreHeight is how tall the catalogue part can get (for the page's canvas).
-func (c *console) pbStoreHeight() int {
-	n := c.pb.store.limit
-	if n <= 0 {
-		n = 30
-	}
-	return 600 + n*186 + 300
-}
-
-// drawAddonLogo draws the add-on's logo in r, or its first letter on a colour.
-func drawAddonLogo(img *image.RGBA, r image.Rectangle, m addonManifest) {
-	if m.Logo != "" && strings.HasPrefix(m.Logo, "http") {
-		if cv := covers.get(m.Logo, r.Dx(), r.Dy()); cv != nil {
-			ui.RoundRect(img, r, 20, apCard2)
-			draw.Draw(img, r, cv, cv.Rect.Min, draw.Over)
-			return
-		}
-	}
-	palette := []uint32{0x5e5ce6, 0x0a84ff, 0x30d158, 0xff9f0a, 0xbf5af2, 0xff375f, 0x64d2ff}
-	h := 0
-	for _, ch := range m.Name {
-		h = h*31 + int(ch)
-	}
-	ui.RoundRect(img, r, 20, rgb(palette[(h&0x7fffffff)%len(palette)]))
-	letter := "?"
-	for _, ch := range m.Name {
-		letter = strings.ToUpper(string(ch))
-		break
-	}
-	apTextCenter(img, apple().title, (r.Min.X+r.Max.X)/2, (r.Min.Y+r.Max.Y)/2, rgb(0xffffff), letter)
-}
-
 // pbStoreTap handles the store's buttons. Caller holds drawMu.
 func (c *console) pbStoreTap(id string) bool {
 	pb := &c.pb
@@ -422,9 +325,15 @@ func (c *console) pbStoreTap(id string) bool {
 	}
 	switch {
 	case strings.HasPrefix(rest, "cat:"):
-		pb.store.cat, pb.store.limit, pb.store.note = strings.TrimPrefix(rest, "cat:"), 30, ""
+		cat := strings.TrimPrefix(rest, "cat:")
+		pb.store.limit, pb.store.note = 0, ""
+		for _, k := range storeCats {
+			if strings.EqualFold(k, cat) {
+				pb.store.cat = k
+			}
+		}
 	case rest == "more":
-		pb.store.limit += 30
+		pb.store.limit += 40
 	case rest == "retry":
 		addonCat.mu.Lock()
 		addonCat.at, addonCat.err = time.Time{}, ""
@@ -446,8 +355,27 @@ func (c *console) pbStoreTap(id string) bool {
 		if a, ok := at(strings.TrimPrefix(rest, "set:")); ok {
 			pb.store.note = a.Manifest.Name + " must be set up on its own website first (it asks for your choices or an account). " +
 				"On your phone open " + addonBase(a.URL) + "/configure , pick your settings, copy the install link it gives, " +
-				"then paste it in the Send to Books page's \"Playbox add-on\" card, or below in Install from URL."
+				"then paste it in the Send to Books page's \"Playbox add-on\" card, or in Install from Link."
+			c.pbPush(&pbNav{kind: "setup", title: a.Manifest.Name, part: a.URL})
 		}
 	}
 	return true
+}
+
+// pbSetupPage: an add-on that needs settings first.
+func (c *console) pbSetupPage(n *pbNav) *page {
+	p := c.px("", 1600)
+	p.nav("Set up " + n.title)
+	p.y += 40
+	p.y = pxLines(p.img, p.f.sub, c.pb.store.note, pageGutter, p.y, p.w-2*pageGutter, 0, pxWhite) + 40
+	p.button("Open Setup Page", p.w/2, pxWhite, pxBlack, func() {
+		c.setMode(modeBrowser)
+		c.brGo(addonBase(n.part) + "/configure")
+	})
+	p.button("Install Without Setup", p.w/2, pxPill, pxPink, func() {
+		c.toastMsg("Installing " + n.title)
+		go addons.install(n.part)
+		c.pbPop()
+	})
+	return p.done()
 }

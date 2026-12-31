@@ -40,7 +40,7 @@ func (c *console) videoToChannel() {
 	}
 	yv := v.req.yt
 	c.yt.sel, c.yt.channel, c.yt.chName = nil, yv.ChannelID, yv.Channel
-	c.pb.view = "youtube"
+	c.pbRoot("youtube")
 	c.ytNeed("ch:" + yv.ChannelID)
 	c.videoMinimize()
 }

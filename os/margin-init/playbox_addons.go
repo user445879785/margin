@@ -171,6 +171,11 @@ type metaItem struct {
 	Runtime     string      `json:"runtime,omitempty"`
 	Background  string      `json:"background,omitempty"`
 	Videos      []metaVideo `json:"videos,omitempty"`
+	Cast        []string    `json:"-"`
+	Directors   []string    `json:"-"`
+	Trailers    []string    `json:"-"` // YouTube ids, the best first
+	Origin      string      `json:"-"` // the add-on whose list it came from (its own ids open there)
+	episode     string      // (a download) which episode of it this is
 }
 
 // hasEpisodes: the title's page lists episodes (a series, or any other kind an add-on gives
@@ -190,6 +195,8 @@ type metaVideo struct {
 	Overview  string `json:"overview,omitempty"`
 	Thumbnail string `json:"thumbnail,omitempty"`
 	Runtime   string `json:"runtime,omitempty"`
+
+	Streams []*addonStream `json:"streams,omitempty"` // some add-ons send the sources with the details
 }
 
 func (v metaVideo) episodeNo() int {
@@ -219,6 +226,10 @@ func (m *metaItem) UnmarshalJSON(b []byte) error {
 		ReleaseInfo any `json:"releaseInfo"`
 		Runtime     any `json:"runtime"`
 		Year        any `json:"year"`
+		Cast        any `json:"cast"`
+		Director    any `json:"director"`
+		Trailers    any `json:"trailers"`
+		Streams     any `json:"trailerStreams"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
@@ -228,7 +239,61 @@ func (m *metaItem) UnmarshalJSON(b []byte) error {
 	if m.ReleaseInfo == "" {
 		m.ReleaseInfo = anyString(raw.Year)
 	}
+	m.Cast, m.Directors = anyNames(raw.Cast), anyNames(raw.Director)
+	m.Trailers = trailerIDs(raw.Trailers, raw.Streams)
 	return nil
+}
+
+// anyNames reads a list of names, or "One, Two".
+func anyNames(v any) []string {
+	var in []string
+	switch x := v.(type) {
+	case string:
+		in = strings.Split(x, ",")
+	case []any:
+		for _, e := range x {
+			in = append(in, anyString(e))
+		}
+	}
+	var out []string
+	for _, n := range in {
+		if n = strings.TrimSpace(n); n != "" && n != "N/A" {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+var trailerIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{6,20}$`)
+
+// trailerIDs: trailers first, then the add-on's own trailer streams, teasers, the rest.
+func trailerIDs(trailers, streams any) []string {
+	var out []string
+	add := func(id string) {
+		if trailerIDRe.MatchString(id) && !containsStr(out, id) {
+			out = append(out, id)
+		}
+	}
+	each := func(v any, f func(m map[string]any)) {
+		l, _ := v.([]any)
+		for _, e := range l {
+			if m, ok := e.(map[string]any); ok {
+				f(m)
+			}
+		}
+	}
+	of := func(kind string) {
+		each(trailers, func(m map[string]any) {
+			if kind == "" || anyString(m["type"]) == kind {
+				add(anyString(m["source"]))
+			}
+		})
+	}
+	of("Trailer")
+	each(streams, func(m map[string]any) { add(anyString(m["ytId"])) })
+	of("Teaser")
+	of("")
+	return out
 }
 
 func anyString(v any) string {
@@ -250,6 +315,9 @@ type addonStream struct {
 	FileIdx  *int     `json:"fileIdx,omitempty"`
 	Sources  []string `json:"sources,omitempty"`
 	Addon    string   `json:"-"` // which add-on sent it
+	Hints    struct {
+		BingeGroup string `json:"bingeGroup"` // the release: the next episode's best source is of the same
+	} `json:"behaviorHints,omitempty"`
 
 	facts *streamFacts // what its text says (read once: readFacts)
 }

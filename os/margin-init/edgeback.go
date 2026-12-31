@@ -32,7 +32,7 @@ func (c *console) backID() string {
 	if c.page == nil {
 		return ""
 	}
-	ids := []string{"s:back", "w:back", "wk:back", "so:notes"}
+	ids := []string{"s:back", "w:back", "wk:back", "so:notes", "pb:back", "pb:dlback", "pb:yt:back", "pb:pc:epback", "pb:pc:back"}
 	if c.mode == modeSettings {
 		ids = append(ids, "home")
 	}

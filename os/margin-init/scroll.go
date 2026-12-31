@@ -539,6 +539,8 @@ func (c *console) pageLongPress(x, y int) bool {
 	}
 	id := c.page.hit(x, c.pageYAt(x, y))
 	switch {
+	case c.mode == modePlaybox:
+		return c.pbHold(id, x, y)
 	case c.mode == modeBooksHome && !c.homeEdit && id != "" && c.pageY(y) > tabsH+40:
 		// Home's widgets: rearrange them.
 		c.liftAt(x, y)

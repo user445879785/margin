@@ -14,7 +14,7 @@ func TestFilmPageManySources(t *testing.T) {
 	c := testConsole(t)
 	drawMu.Lock()
 	defer drawMu.Unlock()
-	d := &pbDetail{item: metaItem{ID: "tt1", Type: "movie", Name: "Dune: Part Two", Description: "Paul Atreides unites with the Fremen."}, sort: "optimal", limit: 25, loaded: true}
+	d := &pbDetail{item: metaItem{ID: "tt1", Type: "movie", Name: "Dune: Part Two", Description: "Paul Atreides unites with the Fremen."}, limit: 25, loaded: true}
 	for i := 0; i < 600; i++ {
 		q := []string{"1080p", "2160p", "720p", "480p"}[i%4]
 		d.streams = append(d.streams, &addonStream{Name: "Torrentio\n" + q, InfoHash: fmt.Sprintf("%040d", i), Addon: "Torrentio",
@@ -26,18 +26,21 @@ func TestFilmPageManySources(t *testing.T) {
 	c.mode, c.screenOn = modePlaybox, true
 	c.pb.sel = d
 	c.pbDetailPage()
+	c.pbPut(&pbNav{kind: "sources", d: d})
+	c.pbSourcesPage(d)
 	t0 := time.Now()
 	for i := 0; i < 5; i++ {
 		c.pbDetailPage()
+		c.pbSourcesPage(d)
 	}
 	per := time.Since(t0) / 5
 	if os.Getenv("MARGIN_SPEED") != "" {
 		t.Logf("a film's page with %d sources: %v", len(d.streams), per)
 	}
 	reads := d.streams[0].facts
-	c.pbDetailPage()
+	c.pbSourcesPage(d)
 	if reads == nil || d.streams[0].facts != reads {
 		t.Fatal("the sources' text is read again at every drawing")
 	}
-	c.pb.sel = nil
+	c.pb.sel, c.pb.nav = nil, nil
 }

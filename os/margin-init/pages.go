@@ -55,6 +55,10 @@ type page struct {
 	cal     *calView            // the Planner's endless week (work_calweek.go)
 	owned   bool                // img is this page's alone (not a shared canvas): kept as it is
 	slots   []coverSlot         // pictures painted in place when they arrive (paintArrived)
+	acts    map[string]func()   // what its own buttons do, by id (Playbox's pages, pbx_ui.go)
+	holds   map[string]func()   // ...and holding a finger on them
+	tick    func() bool         // moves what moves by itself (pbTicker); true: often
+	nearEnd func()              // scrolled near its end: asks for more
 }
 
 // coverSlot is where a picture still loading goes on a page: when it arrives it's copied

@@ -26,10 +26,17 @@ type pbEntry struct {
 	Duration float64   `json:"duration,omitempty"`
 	Episode  string    `json:"episode,omitempty"` // the episode's id, for a series
 	EpLabel  string    `json:"episodeLabel,omitempty"`
+	Backdrop string    `json:"background,omitempty"`
+	Origin   string    `json:"origin,omitempty"` // the add-on that knows it, when it's not a film or series everybody knows
+	Next     bool      `json:"next,omitempty"`   // seen to the end: its next episode is up
 }
 
 func (e pbEntry) item() metaItem {
-	return metaItem{ID: e.ID, Type: e.Type, Name: e.Name, Poster: e.Poster}
+	return metaItem{ID: e.ID, Type: e.Type, Name: e.Name, Poster: e.Poster, Background: e.Backdrop, Origin: e.Origin}
+}
+
+func newEntry(it metaItem) pbEntry {
+	return pbEntry{ID: it.ID, Type: it.Type, Name: it.Name, Poster: it.Poster, Backdrop: it.Background, Origin: it.Origin, Updated: time.Now()}
 }
 
 // pbDownload is a film saved on the tablet, playable without the internet.
@@ -40,6 +47,8 @@ type pbDownload struct {
 	Type   string    `json:"type,omitempty"`
 	Poster string    `json:"poster,omitempty"`
 	Added  time.Time `json:"added"`
+
+	Episode string `json:"episode,omitempty"` // a series' episode, by its id
 }
 
 type pbLibrary struct {
@@ -48,6 +57,10 @@ type pbLibrary struct {
 	Saved     []pbEntry    `json:"saved"`
 	Recent    []pbEntry    `json:"recent"`
 	Downloads []pbDownload `json:"downloads"`
+
+	Watched  map[string]bool       `json:"watched,omitempty"`  // films and episodes seen to the end, or marked so
+	Episodes map[string][3]float64 `json:"episodes,omitempty"` // episode: seconds seen, when, how long it is
+	Last     map[string][2]string  `json:"last,omitempty"`     // show: the last episode played, "1" once seen to the end
 }
 
 var pbLib = &pbLibrary{}
@@ -102,7 +115,7 @@ func (l *pbLibrary) toggle(it metaItem) bool {
 			return false
 		}
 	}
-	l.Saved = append([]pbEntry{{ID: it.ID, Type: it.Type, Name: it.Name, Poster: it.Poster, Updated: time.Now()}}, l.Saved...)
+	l.Saved = append([]pbEntry{newEntry(it)}, l.Saved...)
 	l.save()
 	return true
 }
@@ -125,6 +138,9 @@ func (l *pbLibrary) resume(id, episode string) float64 {
 	l.load()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if e, ok := l.Episodes[episode]; ok && episode != "" {
+		return e[0]
+	}
 	for _, e := range l.Recent {
 		if e.ID == id && (episode == "" || e.Episode == episode) {
 			return e.Position
@@ -147,12 +163,38 @@ func (l *pbLibrary) recentEntry(id string) (pbEntry, bool) {
 
 // played records where playback is: Continue Watching shows it until 95% is seen.
 func (l *pbLibrary) played(it metaItem, episode, epLabel string, pos, dur float64) {
+	l.record(it, episode, epLabel, pos, dur, false)
+}
+
+// record is played; hasNext keeps a show seen to the end in the row, for its next episode.
+func (l *pbLibrary) record(it metaItem, episode, epLabel string, pos, dur float64, hasNext bool) {
 	if it.ID == "" || pos < 0 || dur <= 0 {
 		return
 	}
 	l.load()
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	frac := min(max(pos/dur, 0), 1)
+	ended := frac >= 0.95
+	if ended {
+		key := episode
+		if key == "" {
+			key = it.ID
+		}
+		l.markLocked(key, true)
+	}
+	if episode != "" {
+		l.lastLocked(it.ID, episode, ended)
+		if ended {
+			delete(l.Episodes, episode)
+		} else {
+			if l.Episodes == nil {
+				l.Episodes = map[string][3]float64{}
+			}
+			l.Episodes[episode] = [3]float64{pos, float64(time.Now().Unix()), dur}
+			l.trimEpisodesLocked()
+		}
+	}
 	kept := l.Recent[:0]
 	for _, e := range l.Recent {
 		if e.ID != it.ID {
@@ -160,14 +202,141 @@ func (l *pbLibrary) played(it metaItem, episode, epLabel string, pos, dur float6
 		}
 	}
 	l.Recent = kept
-	if frac := min(max(pos/dur, 0), 1); frac < 0.95 {
-		e := pbEntry{ID: it.ID, Type: it.Type, Name: it.Name, Poster: it.Poster, Progress: frac,
-			Updated: time.Now(), Position: pos, Duration: dur, Episode: episode, EpLabel: epLabel}
+	e := newEntry(it)
+	switch {
+	case !ended:
+		e.Progress, e.Position, e.Duration, e.Episode, e.EpLabel = frac, pos, dur, episode, epLabel
+		l.Recent = append([]pbEntry{e}, l.Recent...)
+	case hasNext:
+		e.Next = true
 		l.Recent = append([]pbEntry{e}, l.Recent...)
 	}
 	if len(l.Recent) > recentKept {
 		l.Recent = l.Recent[:recentKept]
 	}
+	l.save()
+}
+
+func (l *pbLibrary) markLocked(id string, on bool) {
+	if !on {
+		delete(l.Watched, id)
+		return
+	}
+	if l.Watched == nil {
+		l.Watched = map[string]bool{}
+	}
+	l.Watched[id] = true
+}
+
+func (l *pbLibrary) lastLocked(show, episode string, ended bool) {
+	if l.Last == nil {
+		l.Last = map[string][2]string{}
+	}
+	l.Last[show] = [2]string{episode, map[bool]string{true: "1", false: "0"}[ended]}
+}
+
+// trimEpisodesLocked: places are only kept for resuming, the least recently played go first.
+func (l *pbLibrary) trimEpisodesLocked() {
+	if len(l.Episodes) <= 500 {
+		return
+	}
+	ids := make([]string, 0, len(l.Episodes))
+	for id := range l.Episodes {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return l.Episodes[ids[i]][1] > l.Episodes[ids[j]][1] })
+	for _, id := range ids[400:] {
+		delete(l.Episodes, id)
+	}
+}
+
+// lastEpisode is the episode of a show to go on with, and whether it was seen to the end.
+func (l *pbLibrary) lastEpisode(show string, ids []string) (id string, finished bool) {
+	l.load()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if last, ok := l.Last[show]; ok && containsStr(ids, last[0]) {
+		return last[0], last[1] == "1"
+	}
+	// Watched before this was kept: the latest place.
+	for _, e := range l.Recent {
+		if e.ID == show && containsStr(ids, e.Episode) {
+			return e.Episode, false
+		}
+	}
+	at := 0.0
+	for _, x := range ids {
+		if e, ok := l.Episodes[x]; ok && e[1] > at {
+			id, at = x, e[1]
+		}
+	}
+	return id, false
+}
+
+// epState is what an episode's card shows of it: seen, and how far (0 = not begun).
+type epState struct {
+	watched  bool
+	progress float64
+}
+
+func (l *pbLibrary) epStates(ids []string) map[string]epState {
+	l.load()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make(map[string]epState, len(ids))
+	for _, id := range ids {
+		s := epState{watched: l.Watched[id]}
+		if e, ok := l.Episodes[id]; ok && e[2] > 0 && e[0] > 1 {
+			s.progress = min(e[0]/e[2], 1)
+		}
+		out[id] = s
+	}
+	return out
+}
+
+func (l *pbLibrary) isWatched(id string) bool {
+	l.load()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.Watched[id]
+}
+
+// setWatched marks episodes seen or not. The show then goes on after the last one marked.
+func (l *pbLibrary) setWatched(on bool, ids []string, show string) {
+	l.load()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for _, id := range ids {
+		l.markLocked(id, on)
+		delete(l.Episodes, id)
+	}
+	if len(ids) > 0 {
+		if last := ids[len(ids)-1]; on || l.Last[show][0] == last {
+			l.lastLocked(show, last, on)
+		}
+	}
+	l.save()
+}
+
+func (l *pbLibrary) removeRecent(id string) {
+	l.load()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i, e := range l.Recent {
+		if e.ID == id {
+			l.Recent = append(l.Recent[:i], l.Recent[i+1:]...)
+			break
+		}
+	}
+	l.save()
+}
+
+// clearHistory forgets what was watched and how far. Saved titles and downloads stay.
+func (l *pbLibrary) clearHistory() {
+	l.load()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.Recent, l.Watched, l.Episodes, l.Last = nil, nil, nil, nil
 	l.save()
 }
 

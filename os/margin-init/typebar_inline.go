@@ -19,6 +19,7 @@ type inlineField struct {
 	r      image.Rectangle // on the page
 	x      int             // where its text starts
 	header int             // the page's fixed header (rows above it don't scroll)
+	dark   bool            // on one of Playbox's black pages (pbx_ui.go)
 }
 
 // inlineRect is the field on the screen, when typing into it in place and it shows whole
@@ -47,6 +48,12 @@ func (c *console) inlineRect() (image.Rectangle, bool) {
 // field on the screen.
 func (c *console) inlineBare(img *image.RGBA) {
 	r := img.Rect
+	if c.inField.dark {
+		ui.Fill(img, r, pxBlack)
+		ui.RoundRect(img, r, 24, pxPill)
+		iconMagnifier(img, r.Min.X+42, (r.Min.Y+r.Max.Y)/2, pxGrey)
+		return
+	}
 	ui.Fill(img, r, apBG)
 	ui.RoundRect(img, r, r.Dy()/2, apCard2)
 	iconMagnifier(img, r.Min.X+40, (r.Min.Y+r.Max.Y)/2, apSecondary)
@@ -62,5 +69,9 @@ func (c *console) inlineText(img *image.RGBA, text string) {
 	for text != "" && ui.TextWidth(f.body, text) > fr.Max.X-x-30 {
 		text = string([]rune(text)[1:])
 	}
-	apText(img, f.body, x, (fr.Min.Y+fr.Max.Y)/2+12, apLabel, text)
+	ink := apLabel
+	if c.inField.dark {
+		ink = pxWhite
+	}
+	apText(img, f.body, x, (fr.Min.Y+fr.Max.Y)/2+12, ink, text)
 }

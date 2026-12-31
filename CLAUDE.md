@@ -1661,6 +1661,25 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
       2 MB from speed.cloudflare.com every 20 s while the screen is on, ~360 MB an hour; "DL –" on a
       failure; strip 640 px). First speedtest on the old build: 6.9 down / 7.5 up Mbit/s, ping 148 ms
       (BCM4330: 2.4 GHz, one antenna). **Not verified on the tablet.**
+- [x] **Playbox rebuilt after the iPhone app (2026-12-31, pbx_*.go; user: "rebuild the Margin OS app Playbox
+      exactly with the new iOS update ... I want exact replica").** Every page follows Playbox 1.0.106's
+      Swift views; when the iPhone app changes, compare them file by file. Pills: Home, Search, Lists,
+      Library, Add-ons, YouTube, Podcasts, gear. pbx_ui.go = the drawing kit (pxPage: act() gives a
+      button what it does, so a kept page still works), pbx_nav.go = pages over a tab (pbPush/pbPop),
+      small menus, rows. pbx_home.go: 10 slides, filters (type, category, made by, length, year;
+      pbx_film_filter.go, pbx_makers.json = who made what), Top 10 rows, hiding lists, no adult list
+      unless asked for. pbx_title.go + pbx_detail.go: a title's page (scores, Letterboxd comments, cast
+      with faces, their films, trailer, episodes), Sources with remembered choices, and the start of
+      a film loading while its page is open (pbWarm: up to 3 sources tried, stopped on leaving; Play
+      turns pink when it opens at once; Settings > Load Films When Opened). pbx_lists.go: Letterboxd and
+      MDBList. pbx_store.go: categories, stars, search. An add-on's message ("You must sign in") is not
+      a source; it's written under the list. Differences from the iPhone: the trailer opens in the
+      YouTube player, Downloads opens from Library, set-up pages open in the Browser tab, the tablet's
+      sound output/video chip settings stay. Lessons: pxPage.done must trim a page to its own size (a
+      tall canvas kept pushed other tabs out of views' memory: TestViewsKept), and work little shapes
+      out once (pxShape: a star per poster took more than half of Home's drawing: 45 -> 17 ms on the
+      PC). Tests: pbx_screens_test.go (all screens; `MARGIN_LIVE=1` + `MARGIN_SHOTS` asks the real
+      services), pbx_warm_test.go. **Not verified on the tablet.**
 - [x] **Player answers the finger at once (2026-12-23, video_press.go, hwvideo.go, video.go; user: "the
       player for playbox is so slow interactively").** Found on the PC (TestPlayerTouchSpeed,
       MARGIN_SPEED=1): over a chip film, showing the controls sent 7.4 MB to the graphics chip and
