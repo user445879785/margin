@@ -25,6 +25,7 @@ func vaultConsole(t *testing.T) *console {
 		time.Sleep(50 * time.Millisecond)
 		drawMu.Lock()
 		vaultDir, vault, vaultPics = oldDir, old, oldPics
+		vaultWeb = newVaultLives()
 		drawMu.Unlock()
 	})
 	return c
@@ -35,18 +36,28 @@ func vaultPC(t *testing.T, c *console, icloud string) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/vault/hello", vaultHello)
 	mux.HandleFunc("/vault/connect", c.vaultConnect)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
+	at := "127.0.0.1:0"
+	if ip := os.Getenv("MARGIN_WSL_IP"); ip != "" { // where Windows finds it
+		at = ip + ":0"
+	}
+	l, err := net.Listen("tcp", at)
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := &http.Server{Handler: mux}
 	go srv.Serve(l)
 	home := t.TempDir()
+	env := append(os.Environ(), "HOME="+home, "MARGIN_ICLOUD="+icloud)
+	if strings.HasSuffix(os.Getenv("MARGIN_VAULT_PC"), ".exe") { // Windows' own, from WSL: the live blocks need its Edge
+		win := func(p string) string { return strings.ToUpper(p[5:6]) + ":" + strings.ReplaceAll(p[6:], "/", `\`) }
+		home, _ = os.MkdirTemp(os.Getenv("MARGIN_SHOTS"), "home")
+		env = append(os.Environ(), "MARGIN_TEST_HOME="+win(filepath.Join(home, ".margin")), "MARGIN_ICLOUD="+win(icloud), "WSLENV=MARGIN_TEST_HOME:MARGIN_ICLOUD")
+	}
 	os.MkdirAll(filepath.Join(home, ".margin"), 0o755)
 	b, _ := json.Marshal(map[string]string{"tablet": l.Addr().String(), "id": "test"})
 	os.WriteFile(filepath.Join(home, ".margin", "vault-link.json"), b, 0o600)
 	cmd := exec.Command(os.Getenv("MARGIN_VAULT_PC"), "vault")
-	cmd.Env = append(os.Environ(), "HOME="+home, "MARGIN_ICLOUD="+icloud)
+	cmd.Env = env
 	in, _ := cmd.StdinPipe()
 	var out strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &out
@@ -56,6 +67,7 @@ func vaultPC(t *testing.T, c *console, icloud string) {
 	in.Write([]byte("AAAA-AAAA\n")) // not the code
 	in.Write([]byte(strings.ToLower(vault.wire.pairCode()) + "\n"))
 	t.Cleanup(func() {
+		in.Close()
 		cmd.Process.Kill()
 		cmd.Wait()
 		srv.Close()
@@ -104,6 +116,17 @@ func TestVaultLive(t *testing.T) {
 	}
 	slow("the notes", synced)
 	t.Logf("synced in %v", time.Since(began))
+	settled := func() { // the live blocks came
+		for range 300 {
+			time.Sleep(100 * time.Millisecond)
+			vaultWeb.mu.Lock()
+			on := vaultWeb.on
+			vaultWeb.mu.Unlock()
+			if !on {
+				return
+			}
+		}
+	}
 	show := func(name string) {
 		drawMu.Lock()
 		at := time.Now()
@@ -111,16 +134,25 @@ func TestVaultLive(t *testing.T) {
 		t.Logf("%s: %v", name, time.Since(at).Round(time.Millisecond))
 		drawMu.Unlock()
 		time.Sleep(700 * time.Millisecond)
+		settled()
 		drawMu.Lock()
 		c.showPage()
 		shot(t, c, name)
 		drawMu.Unlock()
 	}
-	show("vault-files")
+	show("vault-home")
 	drawMu.Lock()
-	c.vlt.view = "recent"
+	c.vlt.view = "tasks"
 	drawMu.Unlock()
-	show("vault-recent")
+	show("vault-tasks")
+	drawMu.Lock()
+	c.vlt.view = "calendar"
+	drawMu.Unlock()
+	show("vault-calendar")
+	drawMu.Lock()
+	c.vlt.view = "files"
+	drawMu.Unlock()
+	show("vault-list")
 	for _, name := range strings.Split(os.Getenv("MARGIN_VAULT_NOTES"), "|") {
 		p, ok := vault.find(name)
 		if !ok {
@@ -153,6 +185,8 @@ func TestVaultLive(t *testing.T) {
 	c.vlt.query = ""
 	drawMu.Unlock()
 	// Every note lays out, and none takes long.
+	settled()
+	vault.wire.hangUp()
 	notes, _ := vault.all()
 	var worst time.Duration
 	for _, f := range notes {

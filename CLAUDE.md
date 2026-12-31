@@ -1837,6 +1837,25 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
     draws only the rows a key changed.
   - Tests: vault_test.go (a PC of our own), cli/vault_test.go; TestVaultLive runs the PC's real program against a real
     iCloud folder, only reading: MARGIN_VAULT_PC, MARGIN_VAULT_ICLOUD, MARGIN_VAULT_NOTES="a|b", MARGIN_SHOTS.
+- [x] **Obsidian: live blocks, Home, Tasks, Calendar** (2026-12-31, user: "Work more on the ui and design ad more
+  functionality"). **Not yet tried on the tablet.**
+  - Live blocks (dataviewjs): the PC runs them in a hidden Edge of its own (cli/live.go over CDP, live.js = the part of
+    Obsidian and Dataview they use, live.css + the vault's enabled snippets; iCloud's "x 2.css" too) and sends a picture
+    as wide as its place; the tablet keeps it (/data/condor/vault/<id>/live) and asks again every minute it's shown, or
+    when the vault changed (vault_web.go). Third connection (slot 2), so a slow block never holds a note up.
+  - A tap goes to the page there; a link, a menu or a field comes back for the tablet to show. **Blocks save only in the
+    6 s after a tap** (.md/.json/.csv, never a sheet or dot folder, the old text in vault-backup); on drawing or a
+    timer they save nothing. No internet (Fetch answers every request, names don't resolve), no node, no programs.
+  - Not run: dataview queries (```dataview), sheets, other plugins' blocks. They still say they're on the PC.
+  - Callouts take their colour and icon from the vault's CSS, asked once a run (styles.json).
+  - vault_home.go: Home (today's card with its to-dos, pinned, opened, changed last: two of a top folder at most), Tasks
+    (today, the last 7 days, then by note), Calendar (a day's note and to-dos). A to-do is for a day by its note's
+    name, by 📅, or under a line ending in ^d20261231 (the user's Calendar notes).
+  - Pin, Rename (links in other notes follow, as small changes), Move to Trash (the vault's .trash): POST /move on the
+    PC, which writes over nothing. Both need the PC connected.
+  - Tests: vault_web_test.go, cli/live_test.go (real Edge). TestVaultLiveTap and live blocks in TestVaultLive need
+    Windows' program from WSL: MARGIN_VAULT_PC=...exe, MARGIN_WSL_IP, MARGIN_SHOTS on /mnt/c. **A test never looks for
+    the real tablet: MARGIN_ICLOUD set stops the search.**
     **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,

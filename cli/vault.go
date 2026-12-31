@@ -146,6 +146,9 @@ func vaultPair(link *vaultLink) error {
 			return err
 		}
 		if link.Tablet == "" || !vaultHello(link.Tablet) {
+			if os.Getenv("MARGIN_ICLOUD") != "" { // a test: never the real tablet
+				return errors.New("the test's tablet isn't there")
+			}
 			fmt.Println("Looking for the tablet on this network...")
 			if link.Tablet = findTablet(); link.Tablet == "" {
 				return errors.New("no tablet found. Is it on the same Wi-Fi? Its address is on the same page as the code: margin vault <address>")
@@ -177,8 +180,8 @@ func vaultCode(s string) string {
 	}, strings.ToUpper(s))
 }
 
-// vaultRun keeps two connections open: notes on one, pictures on the other, so that a big
-// picture never holds a note up.
+// vaultRun keeps three connections open: notes, pictures and live blocks, so that a big picture
+// or a slow block never holds a note up.
 func vaultRun(link *vaultLink) error {
 	key, err := hex.DecodeString(link.Secret)
 	if err != nil || len(key) != 32 {
@@ -194,7 +197,7 @@ func vaultRun(link *vaultLink) error {
 		}
 	}
 	refused := make(chan error, 2)
-	for slot := range 2 {
+	for slot := range 3 {
 		go func() {
 			for wait := 2 * time.Second; ; time.Sleep(wait) {
 				mu.Lock()
@@ -203,6 +206,10 @@ func vaultRun(link *vaultLink) error {
 				mu.Unlock()
 				c, _, err := vaultDial(&l, key, slot, false)
 				var no *vaultRefused
+				if errors.As(err, &no) && slot == 2 { // an older Margin has no live blocks
+					wait = time.Minute
+					continue
+				}
 				if errors.As(err, &no) {
 					refused <- err
 					return
@@ -545,7 +552,14 @@ type vaultFile struct {
 var vaultPics = map[string]bool{".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true}
 
 // list is the vault's notes and pictures, and its folders.
-func (v *vaultInfo) list() (files []vaultFile, dirs []string) {
+func (v *vaultInfo) list() ([]vaultFile, []string) {
+	return v.walk(func(ext string) bool { return ext == ".md" || vaultPics[ext] })
+}
+
+// all is every file of the vault that isn't hidden.
+func (v *vaultInfo) all() ([]vaultFile, []string) { return v.walk(func(string) bool { return true }) }
+
+func (v *vaultInfo) walk(want func(ext string) bool) (files []vaultFile, dirs []string) {
 	files, dirs = []vaultFile{}, []string{}
 	filepath.WalkDir(v.root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || p == v.root {
@@ -566,8 +580,7 @@ func (v *vaultInfo) list() (files []vaultFile, dirs []string) {
 			dirs = append(dirs, rel)
 			return nil
 		}
-		ext := strings.ToLower(filepath.Ext(p))
-		if ext != ".md" && !vaultPics[ext] {
+		if !want(strings.ToLower(filepath.Ext(p))) {
 			return nil
 		}
 		if fi, err := d.Info(); err == nil {
@@ -751,6 +764,37 @@ func vaultHandler() http.Handler {
 		fmt.Println(time.Now().Format("15:04"), "saved", rel)
 		reply(w, 200, vaultNote{Hash: textHash(b)})
 	})
+	web := &liveWeb{}
+	mux.HandleFunc("POST /live", func(w http.ResponseWriter, r *http.Request) { // live.go
+		v := of(w, r)
+		if v == nil {
+			return
+		}
+		var q liveAsk
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&q); err != nil || q.W < 200 && q.Do == "" || q.W > 2400 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		a, err := web.answer(v, q)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		reply(w, 200, a)
+	})
+	mux.HandleFunc("POST /move", func(w http.ResponseWriter, r *http.Request) { // to="" is the vault's trash
+		v := of(w, r)
+		if v == nil {
+			return
+		}
+		to, err := v.move(r.URL.Query().Get("p"), r.URL.Query().Get("to"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		fmt.Println(time.Now().Format("15:04"), "moved", r.URL.Query().Get("p"), "to", to)
+		reply(w, 200, map[string]string{"to": to})
+	})
 	mux.HandleFunc("GET /pic", func(w http.ResponseWriter, r *http.Request) {
 		v := of(w, r)
 		if v == nil {
@@ -774,6 +818,45 @@ func vaultHandler() http.Handler {
 		w.Write(b)
 	})
 	return mux
+}
+
+// move gives a note another place in the vault, or puts it in the vault's .trash, as Obsidian
+// does. Nothing is ever written over.
+func (v *vaultInfo) move(rel, to string) (string, error) {
+	p, err := v.file(rel)
+	if err != nil || !strings.EqualFold(filepath.Ext(p), ".md") {
+		return "", errors.New("only notes of this vault can be moved")
+	}
+	vaultWriting.Lock()
+	defer vaultWriting.Unlock()
+	if fi, err := os.Stat(p); err != nil || !fi.Mode().IsRegular() {
+		return "", errors.New("the note isn't there any more")
+	}
+	there := func(p string) bool { _, err := os.Lstat(p); return !os.IsNotExist(err) }
+	var dst string
+	if to == "" {
+		name := strings.TrimSuffix(filepath.Base(p), filepath.Ext(p))
+		for i := 1; ; i++ {
+			to = ".trash/" + name + ".md"
+			if i > 1 {
+				to = fmt.Sprintf(".trash/%s %d.md", name, i)
+			}
+			if dst = filepath.Join(v.root, filepath.FromSlash(to)); !there(dst) {
+				break
+			}
+		}
+	} else {
+		if dst, err = v.file(to); err != nil || !strings.EqualFold(filepath.Ext(dst), ".md") {
+			return "", errors.New("a note can't go there")
+		}
+		if there(dst) && !strings.EqualFold(p, dst) {
+			return "", errors.New("there's a note with that name already")
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return "", err
+	}
+	return to, os.Rename(p, dst)
 }
 
 // write saves a note where it is (iCloud and Obsidian follow the file), keeping what it was.

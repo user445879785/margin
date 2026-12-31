@@ -102,6 +102,7 @@ type vaultState struct {
 	Vaults []vaultInfo         `json:"vaults"`
 	Cur    string              `json:"cur"`
 	Recent map[string][]string `json:"recent"`
+	Pins   map[string][]string `json:"pins,omitempty"`
 }
 
 type vaultStore struct {
@@ -123,6 +124,9 @@ type vaultStore struct {
 	changed func()
 	links   map[string][]string // who links to a note (linkGen's)
 	linkGen int
+	todoOf  map[string]vaultTodosOf
+	todoAll []vaultTodo // todoGen's
+	todoGen int
 }
 
 var vault = &vaultStore{}
@@ -804,7 +808,10 @@ func (v *vaultStore) linksTo(path string) ([]string, bool) {
 	return nil, false
 }
 
-type vaultHit struct{ path, line string }
+type vaultHit struct {
+	path, line string
+	at         int // the line's number + 1
+}
 
 // search looks for q in the names, then in the notes: every word of it.
 func (v *vaultStore) search(q string, most int) []vaultHit {
@@ -825,7 +832,7 @@ func (v *vaultStore) search(q string, most int) []vaultHit {
 	var named, inside []vaultHit
 	for _, f := range notes {
 		if has(strings.ToLower(vaultTitle(f.Path))) {
-			named = append(named, vaultHit{f.Path, ""})
+			named = append(named, vaultHit{path: f.Path})
 			continue
 		}
 		if len(inside) >= most {
@@ -835,14 +842,14 @@ func (v *vaultStore) search(q string, most int) []vaultHit {
 		if !ok || bad || !has(strings.ToLower(t)) {
 			continue
 		}
-		line := ""
-		for l := range strings.SplitSeq(t, "\n") {
+		line, at := "", 0
+		for i, l := range strings.Split(t, "\n") {
 			if strings.Contains(strings.ToLower(l), words[0]) {
-				line = mdPlain(l)
+				line, at = mdPlain(l), i+1
 				break
 			}
 		}
-		inside = append(inside, vaultHit{f.Path, line})
+		inside = append(inside, vaultHit{f.Path, line, at})
 	}
 	out := append(named, inside...)
 	return out[:min(len(out), most)]
@@ -903,10 +910,7 @@ func ordinal(n int) string {
 // today gives the daily note's path, made from its template when there's none yet.
 func (v *vaultStore) today(now time.Time) (string, error) {
 	cur, _ := v.info()
-	path := momentDate(cur.Daily.Format, now) + ".md"
-	if d := strings.Trim(cur.Daily.Folder, "/"); d != "" {
-		path = d + "/" + path
-	}
+	path := v.dayPath(now)
 	if _, ok, _ := v.text(path); ok {
 		return path, nil
 	}
@@ -963,14 +967,19 @@ func vaultTemplate(s, title string, now time.Time) string {
 	return out.String() + s
 }
 
-// newNote makes an empty note called name in folder.
-func (v *vaultStore) newNote(folder, name string) (string, error) {
-	name = strings.Trim(strings.TrimSpace(strings.Map(func(r rune) rune {
+// vaultName is s as a note can be called.
+func vaultName(s string) string {
+	return strings.Trim(strings.TrimSpace(strings.Map(func(r rune) rune {
 		if r < ' ' || strings.ContainsRune(`\/:*?"<>|#^[]`, r) {
 			return ' '
 		}
 		return r
-	}, name)), ". ")
+	}, s)), ". ")
+}
+
+// newNote makes an empty note called name in folder.
+func (v *vaultStore) newNote(folder, name string) (string, error) {
+	name = vaultName(name)
 	if name == "" {
 		return "", errors.New("the note needs a name")
 	}

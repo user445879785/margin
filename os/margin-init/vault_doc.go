@@ -36,6 +36,7 @@ type mdHit struct {
 	tick      int    // a to-do's line + 1
 	edit      int    // the empty line to write in, 1 for the first
 	fold      string // a callout's
+	live      string // a live block's key
 }
 
 type mdSpot struct { // where a block is: held, it can be changed
@@ -49,6 +50,7 @@ type mdDoc struct {
 	spots []mdSpot
 	heads []mdHeading
 	cuts  []int // where its parts begin
+	lives []vaultLiveAsk
 	h     int
 }
 
@@ -75,6 +77,10 @@ type mdLayout struct {
 	folded func(key string, def bool) bool
 	pic    func(name string, w int) (img *image.RGBA, ok bool) // ok: the vault has it
 	there  func(link string) bool
+	live   func(code string, w int, in []string) (vaultLiveAsk, vaultLive)
+	style  func(kind string) (mdCallout, bool)
+	in     []string    // the callouts around
+	grow   func(y int) // makes the last card reach down to y
 }
 
 func mdLay(blocks []*mdBlock, w int, l *mdLayout) *mdDoc {
@@ -284,15 +290,39 @@ func (l *mdLayout) quote(b *mdBlock, x, w, y int) int {
 		}}
 		return y
 	}
-	if b.callout == "columns" || b.callout == "cards" || strings.HasPrefix(b.callout, "multi-column") {
+	kind := b.callout
+	if b.meta != "" {
+		kind += "|" + b.meta
+	}
+	l.in = append(l.in, kind)
+	defer func() { l.in = l.in[:len(l.in)-1] }()
+	if strings.HasPrefix(b.callout, "col-") || b.callout == "banner" { // a part of the page, no card
+		if b.text != "" {
+			face := f.head
+			if b.callout == "banner" {
+				face = f.title
+			}
+			y = l.text(mdSpans(b.text), face, face, x, w, y, pxWhite) + 14
+		}
+		return l.blocks(b.kids, x, w, y)
+	}
+	if b.callout == "columns" || b.callout == "cards" || b.callout == "soma-grid" || strings.HasPrefix(b.callout, "multi-column") {
 		return l.columns(b, x, w, y)
 	}
 	k, known := mdCallouts[b.callout]
+	if l.style != nil {
+		if s, ok := l.style(kind); ok {
+			if !known || s.icon != "" {
+				k = s
+			}
+			known = true
+		}
+	}
 	if !known {
 		k = mdCallout{obPurple, ""}
 	}
 	title := b.text
-	if title == "" && known {
+	if _, usual := mdCallouts[b.callout]; title == "" && usual {
 		title = strings.ToUpper(b.callout[:1]) + b.callout[1:]
 	}
 	card := l.behind()
@@ -333,12 +363,15 @@ func (l *mdLayout) quote(b *mdBlock, x, w, y int) int {
 	if !known {
 		bg = pxCard
 	}
-	card(image.Rect(x, y0, x+w, y), func(img *image.RGBA, r image.Rectangle) {
-		ui.RoundRect(img, r, 22, bg)
-		if known {
-			ui.RoundRect(img, image.Rect(r.Min.X, r.Min.Y+20, r.Min.X+5, r.Max.Y-20), 2, k.col)
-		}
-	})
+	l.grow = func(y int) {
+		card(image.Rect(x, y0, x+w, y), func(img *image.RGBA, r image.Rectangle) {
+			ui.RoundRect(img, r, 22, bg)
+			if known {
+				ui.RoundRect(img, image.Rect(r.Min.X, r.Min.Y+20, r.Min.X+5, r.Max.Y-20), 2, k.col)
+			}
+		})
+	}
+	l.grow(y)
 	return y
 }
 
@@ -368,14 +401,22 @@ func (l *mdLayout) columns(b *mdBlock, x, w, y int) int {
 			y += gap
 		}
 		end := y
+		var grow []func(int)
 		for j, k := range b.kids[i:min(i+2, len(b.kids))] {
 			kx, kw := x+j*(cw+gap), cw
 			if i+1 == len(b.kids) {
 				kw = w
 			}
+			l.grow = nil
 			ke := l.block(k, kx, kw, y)
+			if l.grow != nil {
+				grow = append(grow, l.grow)
+			}
 			l.spot(k, image.Rect(kx, y, kx+kw, ke))
 			end = max(end, ke)
+		}
+		for _, g := range grow { // side by side, as tall as each other
+			g(end)
 		}
 		y = end
 	}
@@ -498,6 +539,9 @@ func (l *mdLayout) records(b *mdBlock, x, w, y int) int {
 
 func (l *mdLayout) code(b *mdBlock, x, w, y int) int {
 	f := l.f
+	if b.lang == "dataviewjs" && l.live != nil {
+		return l.liveBlock(b, x, w, y)
+	}
 	what := ""
 	switch {
 	case strings.HasPrefix(b.lang, "dataview") || b.lang == "base" || b.lang == "tasks":

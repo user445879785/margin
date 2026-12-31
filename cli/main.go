@@ -46,7 +46,12 @@ var (
 )
 
 // marginHome is ~/.margin, the tool's own folder: adb (platform-tools), downloads, bin.
-func marginHome() string { return userDir(".margin") }
+func marginHome() string {
+	if h := os.Getenv("MARGIN_TEST_HOME"); h != "" {
+		return h
+	}
+	return userDir(".margin")
+}
 
 // oldHome is the same folder from before the rename to Margin (~/.condor). What isn't in
 // ~/.margin yet is still read from there (homePath), so nothing is downloaded or set up again.

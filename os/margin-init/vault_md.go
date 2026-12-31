@@ -39,6 +39,7 @@ type mdBlock struct {
 	task     bool
 	done     bool
 	callout  string // its type; "" = a plain quote
+	meta     string // what's after its |
 	fold     bool   // starts folded
 	folds    bool
 	kids     []*mdBlock
@@ -59,7 +60,7 @@ var (
 	mdTaskRE    = regexp.MustCompile(`^\[(.)\](?:[ \t]+(.*))?$`)
 	mdHeadRE    = regexp.MustCompile(`^(#{1,6})[ \t]+(.*?)[ \t]*#*$`)
 	mdSepRE     = regexp.MustCompile(`^[ \t]*\|?[ \t]*:?-+:?[ \t]*(\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$`)
-	mdCalloutRE = regexp.MustCompile(`^\[!([^\]|]+)(?:\|[^\]]*)?\]([-+]?)[ \t]*(.*)$`)
+	mdCalloutRE = regexp.MustCompile(`^\[!([^\]|]+)(?:\|([^\]]*))?\]([-+]?)[ \t]*(.*)$`)
 	mdPicRE     = regexp.MustCompile(`^!\[\[([^\]]+)\]\]$|^!\[([^\]]*)\]\(([^)]+)\)$`)
 	mdTagRE     = regexp.MustCompile(`^</?([a-zA-Z][a-zA-Z0-9]*)(\s[^<>]*)?/?>`)
 	mdBlockIDRE = regexp.MustCompile(`[ \t]+\^[a-zA-Z0-9-]+$`)
@@ -184,7 +185,7 @@ func mdBlocks(src []mdSrc, depth int) []*mdBlock {
 			}
 			b := &mdBlock{kind: mdQuote, from: l.n, to: end(j)}
 			if m := mdCalloutRE.FindStringSubmatch(strings.TrimSpace(in[0].s)); m != nil {
-				b.callout, b.folds, b.fold, b.text = strings.ToLower(strings.TrimSpace(m[1])), m[2] != "", m[2] == "-", strings.TrimSpace(m[3])
+				b.callout, b.meta, b.folds, b.fold, b.text = strings.ToLower(strings.TrimSpace(m[1])), strings.TrimSpace(m[2]), m[3] != "", m[3] == "-", strings.TrimSpace(m[4])
 				in = in[1:]
 			}
 			b.kids = mdBlocks(in, depth+1)
@@ -752,7 +753,7 @@ func mdPlain(s string) string {
 	s = strings.TrimLeft(strings.TrimSpace(s), "> ")
 	s = strings.TrimSpace(strings.TrimLeft(s, "#"))
 	if m := mdCalloutRE.FindStringSubmatch(s); m != nil {
-		s = m[3]
+		s = m[4]
 	}
 	if m := mdItemRE.FindStringSubmatch(s); m != nil {
 		s = m[3]

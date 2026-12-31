@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -18,7 +17,8 @@ import (
 // to-dos to tick, its lines to change (vault_edit.go), a search, today's note.
 
 type vltUI struct {
-	view    string // files, recent
+	view    string    // home, files, tasks, calendar
+	day     time.Time // the calendar's
 	nav     []*vltNav
 	rootY   map[string]int
 	typing  bool
@@ -36,11 +36,15 @@ type vltUI struct {
 
 // vltNav is a page opened over the tab's own.
 type vltNav struct {
-	kind string // folder, note, name, outline
+	kind string // folder, note, name, outline, value
 	path string
 	y    int
 	part int
 	want string // a heading to open at
+	line int    // or a line, 1 for the first
+
+	hint, val, note string // value: the field's
+	put             func(string)
 
 	doc    *mdDoc
 	docFor string
@@ -129,6 +133,12 @@ func (c *console) vltOpen(path, heading string) {
 	c.vltPush(&vltNav{kind: "note", path: path, want: heading})
 }
 
+// vltOpenAt opens a note at a line of it.
+func (c *console) vltOpenAt(path string, line int) {
+	vault.opened(path)
+	c.vltPush(&vltNav{kind: "note", path: path, line: line + 1})
+}
+
 // vltFollow opens what a link in a note names.
 func (c *console) vltFollow(link string) {
 	name, heading, _ := strings.Cut(link, "#")
@@ -185,6 +195,7 @@ func (c *console) vltShow(n *vltNav, y int) {
 // else once a minute when something waits to be sent.
 func (c *console) vaultLoop() {
 	vault.changed = c.vaultChanged
+	vltSweep()
 	last := time.Time{}
 	for {
 		time.Sleep(time.Second)
@@ -193,6 +204,9 @@ func (c *console) vaultLoop() {
 		drawMu.Unlock()
 		if on { // the PC came or went, or the code on the screen is too old
 			c.vaultChanged()
+			drawMu.Lock()
+			c.vltLiveKeep()
+			drawMu.Unlock()
 		}
 		every := 8 * time.Second
 		if !on {
@@ -214,13 +228,17 @@ func (c *console) vltKeyNow() string {
 		return "link|" + v.wire.pairCode() + "|" + sendAddress()
 	}
 	wait := v.waiting()
+	vaultWeb.mu.Lock()
+	live := vaultWeb.gen
+	vaultWeb.mu.Unlock()
+	line := v.wire.has(2)
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if t := c.vltTop(); t != nil && t.kind == "note" {
 		text, ok, bad := v.textLocked(t.path)
-		return fmt.Sprint("note|", t.path, ok, bad, hash(text), v.links != nil && v.linkGen == v.gen, len(v.links[t.path]))
+		return fmt.Sprint("note|", t.path, ok, bad, hash(text), v.links != nil && v.linkGen == v.gen, len(v.links[t.path]), live, line)
 	}
-	return fmt.Sprint("list|", v.gen, v.wire.online(), v.err, wait)
+	return fmt.Sprint("list|", v.gen, v.wire.online(), v.err, wait, time.Now().In(displayZone).Day())
 }
 
 // vaultChanged shows the page again when what it shows changed. Not called with drawMu held.
@@ -268,6 +286,9 @@ func (c *console) vltTap(id string) bool {
 			u.editing = u.query
 			if f == "name" {
 				u.editing = ""
+			}
+			if t := c.vltTop(); f == "value" && t != nil {
+				u.editing = t.val
 			}
 		}
 		c.skb.visible = true
@@ -356,6 +377,11 @@ func (c *console) vltTyped(enter bool) {
 			folder := t.path
 			c.vltDrop()
 			c.vltMake(folder, text)
+		}
+	case "value":
+		if t := c.vltTop(); enter && t != nil && t.kind == "value" {
+			c.vltDrop()
+			t.put(text)
 		}
 	}
 }
@@ -591,6 +617,8 @@ func (c *console) vltPageOf() *page {
 			return c.vltFolderPage(n)
 		case "name":
 			return c.vltNamePage(n)
+		case "value":
+			return c.vltValuePage(n)
 		case "outline":
 			return c.vltOutlinePage(n)
 		}
@@ -741,7 +769,7 @@ func vltWhen(ms int64) string {
 func (c *console) vltHomePage() *page {
 	u, v := &c.vlt, vault
 	if u.view == "" {
-		u.view = "files"
+		u.view = "home"
 	}
 	cur, all := v.info()
 	p := c.vltPx(1600)
@@ -751,14 +779,11 @@ func (c *console) vltHomePage() *page {
 	}
 	pill := func(id, label, view string) pxPillItem {
 		return pxPillItem{id: id, label: label, on: u.view == view && u.query == "", fn: func(image.Rectangle) {
-			u.view, u.query, u.hits, u.found = view, "", nil, ""
-			u.gen++
-			c.setScroll(modeVault, 0)
+			c.vltView(view)
 		}}
 	}
-	p.pills("vlt:views", []pxPillItem{pill("vlt:files", "Files", "files"), pill("vlt:recent", "Recent", "recent"),
-		{id: "vlt:today", label: "Today", icon: "calendar", fn: func(image.Rectangle) { c.vltToday() }},
-		{id: "vlt:new", label: "New Note", icon: "plus", fn: func(image.Rectangle) { c.vltPush(&vltNav{kind: "name"}); c.vltTap("vlt:type:name") }},
+	p.pills("vlt:views", []pxPillItem{pill("vlt:home", "Home", "home"), pill("vlt:files", "Files", "files"), pill("vlt:tasks", "Tasks", "tasks"), pill("vlt:calendar", "Calendar", "calendar"),
+		{id: "vlt:new", icon: "plus", fn: func(image.Rectangle) { c.vltPush(&vltNav{kind: "name"}); c.vltTap("vlt:type:name") }},
 		{id: "vlt:vault", label: name, icon: "chevron-down", fn: func(r image.Rectangle) { c.vltVaults(r, cur, all) }}})
 	p.y += 22
 	p.vltField("search", "Search "+name, u.query, image.Rect(pageGutter, p.y, p.w-pageGutter, p.y+84), true)
@@ -774,7 +799,13 @@ func (c *console) vltHomePage() *page {
 			if sub == "" {
 				sub = vaultFolder(h.path)
 			}
-			rows = append(rows, vltRow{icon: "file-text", label: vaultTitle(h.path), sub: sub, col: obPurple, fn: func() { c.vltOpen(h.path, "") }})
+			rows = append(rows, vltRow{icon: "file-text", label: vaultTitle(h.path), sub: sub, col: obPurple, fn: func() {
+				if h.at > 0 {
+					c.vltOpenAt(h.path, h.at-1)
+					return
+				}
+				c.vltOpen(h.path, "")
+			}})
 		}
 		if len(rows) == 0 && u.found == u.query {
 			p.empty("search", "Nothing Found", "No note has all of those words.", "", nil)
@@ -787,8 +818,12 @@ func (c *console) vltHomePage() *page {
 			break
 		}
 		p.empty("book-open", "No Notes Yet", "This vault is empty, or the PC hasn't sent it yet.", "", nil)
-	case u.view == "recent":
-		p.vltRecent(notes)
+	case u.view == "home":
+		p.vltHome(notes)
+	case u.view == "tasks":
+		p.vltTasks()
+	case u.view == "calendar":
+		p.vltCalendar()
 	default:
 		p.vltFiles("", notes, dirs)
 	}
@@ -855,45 +890,20 @@ func (c *console) vltVaults(r image.Rectangle, cur vaultInfo, all []vaultInfo) {
 	c.pbMenuOpen(r, 1, items)
 }
 
-func (c *console) vltToday() {
+func (c *console) vltToday() { c.vltDay(time.Now().In(displayZone)) }
+
+// vltDay opens a day's note, made when there's none.
+func (c *console) vltDay(day time.Time) {
 	if vault.syncedAt().IsZero() {
 		c.toastMsg("The notes aren't here yet")
 		return
 	}
-	p, err := vault.today(time.Now().In(displayZone))
+	p, err := vault.today(day)
 	if err != nil {
-		c.toastMsg("Couldn't make today's note: " + shortErr(err))
+		c.toastMsg("Couldn't make the day's note: " + shortErr(err))
 		return
 	}
 	c.vltOpen(p, "")
-}
-
-func (p *pxPage) vltRecent(notes []vaultFile) {
-	c := p.c
-	at := map[string]vaultFile{}
-	for _, f := range notes {
-		at[f.Path] = f
-	}
-	row := func(f vaultFile) vltRow {
-		return vltRow{icon: "file-text", label: vaultTitle(f.Path), sub: vaultFolder(f.Path), value: vltWhen(f.Mtime), col: obPurple, fn: func() { c.vltOpen(f.Path, "") }}
-	}
-	var opened []vltRow
-	for _, path := range vault.recent() {
-		if f, ok := at[path]; ok && len(opened) < 8 {
-			opened = append(opened, row(f))
-		}
-	}
-	if len(opened) > 0 {
-		p.groupHeader("Opened here")
-		p.vltRows(opened)
-	}
-	p.groupHeader("Changed last")
-	sort.SliceStable(notes, func(i, j int) bool { return notes[i].Mtime > notes[j].Mtime })
-	var rows []vltRow
-	for _, f := range notes[:min(len(notes), 30)] {
-		rows = append(rows, row(f))
-	}
-	p.vltRows(rows)
 }
 
 // vltFiles lists a folder: its folders, then its notes, by name.
@@ -1013,7 +1023,20 @@ func (c *console) vltDoc(n *vltNav) *mdDoc {
 	if u.folds == nil {
 		u.folds = map[string]bool{}
 	}
+	cur, _ := vault.info()
+	classes, same, kinds := mdClasses(text), map[string]int{}, []string(nil)
 	n.doc = mdLay(mdRead(text), c.s.W, &mdLayout{
+		live: func(code string, w int, in []string) (vaultLiveAsk, vaultLive) {
+			a := liveAsk(cur.ID, n.path, code, w, in, same)
+			return a, vaultWeb.look(a)
+		},
+		style: func(kind string) (mdCallout, bool) {
+			k, ok, asked := vaultWeb.style(cur.ID, classes, kind)
+			if !asked && !slices.Contains(kinds, kind) {
+				kinds = append(kinds, kind)
+			}
+			return k, ok
+		},
 		folded: func(key string, def bool) bool {
 			if v, ok := u.folds[n.path+"|"+key]; ok {
 				return v
@@ -1035,6 +1058,12 @@ func (c *console) vltDoc(n *vltNav) *mdDoc {
 		},
 		there: vaultThere(),
 	})
+	if len(kinds) > 0 {
+		vaultWeb.askStyles(cur.ID, n.path, classes, kinds)
+	}
+	if c.vltTop() == n {
+		c.vltLiveKeep()
+	}
 	return n.doc
 }
 
@@ -1083,6 +1112,18 @@ func (c *console) vltNotePage(n *vltNav) *page {
 		n.want = ""
 		c.vltGoTo(n, w)
 	}
+	if n.line > 0 {
+		var at *mdSpot
+		for i, s := range d.spots {
+			if s.from < n.line && n.line <= s.to && (at == nil || s.r.Dy() < at.r.Dy()) {
+				at = &d.spots[i]
+			}
+		}
+		if at != nil && at.r.Min.Y > c.viewH()/2 {
+			c.vltShow(n, at.r.Min.Y-300)
+		}
+		n.line = 0
+	}
 	n.part = min(n.part, len(d.cuts)-1)
 	y0, y1 := d.cuts[n.part], d.ends(n.part)
 	last := n.part == len(d.cuts)-1
@@ -1112,6 +1153,12 @@ func (c *console) vltNotePage(n *vltNav) *page {
 		}
 		p.act(h.r.Add(image.Pt(0, dy)), func() {
 			switch {
+			case h.live != "":
+				for _, a := range d.lives {
+					if a.Key == h.live {
+						c.vltLiveDo(n, a, c.tapAt.X-h.r.Min.X, c.tapAt.Y-dy-h.r.Min.Y, "tap", nil)
+					}
+				}
 			case h.tick > 0:
 				c.vltTick(n, h.tick-1)
 				c.pageGen++ // drawn
@@ -1175,8 +1222,11 @@ func (c *console) vltFoldDef(n *vltNav, key string) bool {
 }
 
 func (c *console) vltNoteMenu(n *vltNav, r image.Rectangle) {
-	items := []pbMenuItem{{label: "Hold a line to change only that one", head: true},
-		{label: "Add to the End", icon: "plus", fn: func() { c.vltEditEnd(n.path) }},
+	pin := "Pin to Home"
+	if slices.Contains(vault.pins(), n.path) {
+		pin = "Take Off Home"
+	}
+	items := []pbMenuItem{{label: "Add to the End", icon: "plus", fn: func() { c.vltEditEnd(n.path) }},
 		{label: "Edit the Whole Note", icon: "pencil", fn: func() {
 			text, _, _ := vault.text(n.path)
 			e := newVltEdit(n.path, text, 0)
@@ -1187,5 +1237,8 @@ func (c *console) vltNoteMenu(n *vltNav, r image.Rectangle) {
 	if n.doc != nil && len(n.doc.heads) > 1 {
 		items = append(items, pbMenuItem{label: "Outline", icon: "list", fn: func() { c.vltPush(&vltNav{kind: "outline"}) }})
 	}
+	items = append(items, pbMenuItem{label: pin, icon: "flag", fn: func() { vault.pin(n.path); c.showPage() }},
+		pbMenuItem{label: "Rename", icon: "tag", fn: func() { c.vltRename(n) }},
+		pbMenuItem{label: "Move to Trash", icon: "trash-2", red: true, fn: func() { c.vltTrash(n, r) }})
 	c.pbMenuOpen(r, 1, items)
 }

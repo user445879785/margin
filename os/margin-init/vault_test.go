@@ -23,6 +23,8 @@ type fakePC struct {
 	n     int64
 	puts  int
 	meet  func() // before a save looks at the note
+	live  func(vaultLiveAsk) vaultLiveAnswer
+	asks  []vaultLiveAsk
 }
 
 func (p *fakePC) set(path, text string) {
@@ -89,6 +91,25 @@ func (p *fakePC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.puts++
 		p.notes[path], p.at[path] = b.String(), p.n
 		json.NewEncoder(w).Encode(map[string]string{"hash": hash(b.String())})
+	case "/move":
+		to := r.URL.Query().Get("to")
+		if to == "" {
+			to = ".trash/" + path
+		} else {
+			p.n++
+			p.notes[to], p.at[to] = p.notes[path], p.n
+		}
+		delete(p.notes, path)
+		json.NewEncoder(w).Encode(map[string]string{"to": to})
+	case "/live":
+		var q vaultLiveAsk
+		json.NewDecoder(r.Body).Decode(&q)
+		p.asks = append(p.asks, q)
+		if p.live == nil {
+			http.Error(w, "no", http.StatusServiceUnavailable)
+			return
+		}
+		json.NewEncoder(w).Encode(p.live(q))
 	default:
 		http.NotFound(w, r)
 	}
@@ -111,13 +132,17 @@ func (l oneConn) Addr() net.Addr { return l.addr }
 
 // plug connects p to the store, as if the PC had dialled.
 func (p *fakePC) plug(t *testing.T) {
+	p.plugIn(t, 0)
+}
+
+func (p *fakePC) plugIn(t *testing.T, slot int) {
 	a, b := net.Pipe()
 	l := oneConn{make(chan net.Conn, 1), a.LocalAddr()}
 	l.c <- b
 	srv := &httptest.Server{Listener: l, Config: &http.Server{Handler: p}}
 	go srv.Config.Serve(l)
 	t.Cleanup(func() { a.Close(); close(l.c) })
-	vault.wire.set(0, newVaultLine(a))
+	vault.wire.set(slot, newVaultLine(a))
 }
 
 func linkedVault(t *testing.T) (*console, *fakePC) {

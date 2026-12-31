@@ -50,7 +50,7 @@ func newVaultLine(c net.Conn) *vaultLine { return &vaultLine{c: c, r: bufio.NewR
 
 type vaultWire struct {
 	mu      sync.Mutex
-	lines   [2]*vaultLine // notes, pictures
+	lines   [3]*vaultLine // notes, pictures, live blocks (vault_web.go)
 	code    string        // shown while linking
 	codeAt  time.Time
 	codeKey []byte
@@ -285,7 +285,7 @@ func (c *console) vaultGreet(raw net.Conn, br *bufio.Reader) error {
 		}
 		return no("the tablet is linked to another PC")
 	}
-	if q.Slot < 0 || q.Slot > 1 {
+	if q.Slot < 0 || q.Slot > 2 {
 		return no("bad request")
 	}
 	mine, err := vaultProof(key, "tablet", tc.ConnectionState())
