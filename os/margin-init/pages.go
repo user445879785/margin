@@ -36,6 +36,7 @@ const (
 	modeVideo   // a film playing, full screen (video.go)
 	modeBrowser // the web browser (browser.go)
 	modePins    // Pinterest, beside it (pins_ui.go)
+	modeVault   // Obsidian, beside them (vault_ui.go)
 )
 
 type button struct {

@@ -151,6 +151,7 @@ type console struct {
 	pc               pcUI          // Playbox's Podcasts tab (podcasts.go)
 	dl               dlUI          // Playbox's Downloads tab (downloads_tab.go)
 	br               browserUI     // the Browser tab (browser.go)
+	vlt              vltUI         // ...and Obsidian (vault_ui.go)
 	pins             pinsUI        // ...and Pinterest beside it (pins_ui.go)
 	lastWeb          mode          // which of the two the Browser tab opens
 	tapAt            image.Point   // where the last tap was, on the page
@@ -220,6 +221,8 @@ func newConsole(s *Screen) (*console, error) {
 			c.brKey(b)
 		} else if c.mode == modePins {
 			c.pinKey(b)
+		} else if c.mode == modeVault {
+			c.vltKey(b)
 		} else {
 			c.storeKey(b)
 		}
@@ -230,7 +233,7 @@ func newConsole(s *Screen) (*console, error) {
 			}
 			c.somaUI.prompt = ""
 			c.store.typing, c.wui.edit, c.somaUI.typing, c.apps.typing, c.wifi.typing = false, false, false, false, false
-			c.pb.typing, c.br.typing, c.pins.typing = false, false, false
+			c.pb.typing, c.br.typing, c.pins.typing, c.vlt.typing = false, false, false, false
 			c.showPage()
 		}
 	})
@@ -338,7 +341,7 @@ func (c *console) touchLoop() {
 					case c.mode == modeTerminal && c.kb.visible && p.Y >= c.kb.y0:
 						c.kbFingers[p.Slot] = c.kb
 					case c.skb.visible && p.Y >= c.skb.y0 && c.mode != modeTerminal:
-						if _, ok := c.pageTyping(); ok || (c.mode == modeStore && c.store.typing) {
+						if _, ok := c.pageTyping(); ok || (c.mode == modeStore && c.store.typing) || c.vltTyping() {
 							c.kbFingers[p.Slot] = c.skb
 						}
 					}
@@ -361,7 +364,8 @@ func (c *console) touchLoop() {
 				case c.mode == modePlaybox && c.pb.typing && c.skb.visible && p.Y >= c.skb.y0:
 					c.skb.touch(p)
 				case c.mode == modeBrowser && c.br.typing && c.skb.visible && p.Y >= c.skb.y0,
-					c.mode == modePins && c.pins.typing && c.skb.visible && p.Y >= c.skb.y0:
+					c.mode == modePins && c.pins.typing && c.skb.visible && p.Y >= c.skb.y0,
+					c.vltTyping() && c.skb.visible && p.Y >= c.skb.y0:
 					c.skb.touch(p)
 				case c.mode == modeReader && c.book != nil:
 					c.readerTouch(p)

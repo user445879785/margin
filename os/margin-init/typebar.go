@@ -35,6 +35,8 @@ func (c *console) pageTyping() (string, bool) {
 		return c.br.editing, true
 	case c.mode == modePins && c.pins.typing:
 		return c.pins.editing, true
+	case c.mode == modeVault && c.vlt.typing:
+		return c.vlt.editing, true
 	}
 	return "", false
 }

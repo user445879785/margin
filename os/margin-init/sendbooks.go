@@ -48,6 +48,8 @@ func (c *console) serveBooks() {
 	mux.HandleFunc("/claude", c.claudePost)
 	mux.HandleFunc("/upscale", c.upscalePost)
 	mux.HandleFunc("/upscaled/", upscaledGet)
+	mux.HandleFunc("/vault/hello", vaultHello)
+	mux.HandleFunc("/vault/connect", c.vaultConnect)
 	srv := &http.Server{Handler: localOnly(mux)}
 	for _, port := range []int{80, 8080} {
 		ln, err := net.Listen("tcp", fmt.Sprintf(":%d", port))

@@ -171,6 +171,7 @@ func main() {
 			go c.keysLoop("gpio-keys")
 			go c.idleLoop()
 			go c.serveBooks()  // Send to Books, from a phone's browser
+			go c.vaultLoop()   // the Obsidian vaults, through the PC (vault_ui.go)
 			go somaLoop()      // Soma's data, in step with the PC and the phone
 			go c.btAutostart() // Bluetooth back on, known devices reconnect
 			go memLog()

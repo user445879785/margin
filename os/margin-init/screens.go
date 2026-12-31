@@ -115,6 +115,8 @@ func (c *console) showPage() {
 		c.page = c.browserPage()
 	case c.mode == modePins:
 		c.page = c.pinsPage()
+	case c.mode == modeVault:
+		c.page = c.vltPage()
 	default:
 		c.page = c.booksHomePage()
 	}
@@ -136,9 +138,12 @@ func (c *console) showPage() {
 		c.drawToast()
 	}
 	if (c.mode == modeStore && c.store.typing) || (c.mode == modeWords && c.wui.edit) || (c.mode == modeSoma && c.somaUI.typing) || (c.mode == modeSettings && (c.apps.typing || c.wifi.typing)) ||
-		(c.mode == modePlaybox && c.pb.typing) || (c.mode == modeBrowser && c.br.typing) || (c.mode == modePins && c.pins.typing) {
+		(c.mode == modePlaybox && c.pb.typing) || (c.mode == modeBrowser && c.br.typing) || (c.mode == modePins && c.pins.typing) || c.vltTyping() {
 		c.skb.draw()
 		c.drawTypeBar()
+	}
+	if c.mode == modeVault && c.vlt.ed != nil {
+		c.vltEditDraw(true)
 	}
 	c.s.Flush()
 }
@@ -151,8 +156,11 @@ func (c *console) setMode(m mode) {
 	if c.mode == modePins && m != modePins {
 		c.pinsLeft()
 	}
+	if c.mode == modeVault && m != modeVault {
+		c.vltLeft()
+	}
 	c.mode, c.confirm, c.viewOn = m, "", ""
-	if m == modeBrowser || m == modePins {
+	if m == modeBrowser || m == modePins || m == modeVault {
 		c.lastWeb = m // the Browser tab goes back to it
 	}
 	if m == modeBooksHome || m == modeBooks || m == modeStore || m == modeWords {
@@ -179,7 +187,7 @@ func (c *console) tapID(id string) {
 	if id != c.confirm {
 		c.confirm = ""
 	}
-	if c.homeEditTap(id) || c.booksTap(id) || c.pinsTap(id) || c.homeTap(id) || c.storeTap(id) || c.wordsTap(id) || c.readerTap(id) || c.somaTap(id) || c.wallTap(id) || c.appsTap(id) || c.appsSearchTap(id) || c.wifiTap(id) || c.btTap(id) ||
+	if c.homeEditTap(id) || c.booksTap(id) || c.pinsTap(id) || c.vltTap(id) || c.homeTap(id) || c.storeTap(id) || c.wordsTap(id) || c.readerTap(id) || c.somaTap(id) || c.wallTap(id) || c.appsTap(id) || c.appsSearchTap(id) || c.wifiTap(id) || c.btTap(id) ||
 		c.playboxTap(id) || c.browserTap(id) {
 		return
 	}

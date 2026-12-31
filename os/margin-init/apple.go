@@ -383,8 +383,8 @@ func (c *console) tabLayout(on string) (main, sub []tabItem, mainOn, subOn int) 
 		if on == "pbt:downloads" { // opened from the Library
 			on = "pbt:library"
 		}
-	case web: // the web, and Pinterest (pins_ui.go)
-		names = []tabItem{{id: "brt:web", label: "Web"}, {id: "brt:pins", label: "Pinterest"}}
+	case web: // the web, Pinterest (pins_ui.go) and Obsidian (vault_ui.go)
+		names = []tabItem{{id: "brt:web", label: "Web"}, {id: "brt:pins", label: "Pinterest"}, {id: "brt:vault", label: "Obsidian"}}
 	case terminal: // the Terminal's two tabs (termtabs.go)
 		names = []tabItem{{id: termTabIDs[termShell], label: "Shell"}, {id: termTabIDs[termClaude], label: "Claude"}}
 	}
@@ -568,23 +568,33 @@ func (c *console) booksTap(id string) bool {
 			c.pbRoot(c.pb.view)
 		}
 		c.setMode(modePlaybox)
-	case "tab:browser": // the one of its two that was open last
+	case "tab:browser": // the one of its three that was open last
 		switch {
 		case c.mode == modePins: // again: back to its top
 			c.pinDoneIfTyping()
 			c.pinRoot(c.pins.view)
 			c.setMode(modePins)
-		case c.lastWeb == modePins:
-			c.setMode(modePins)
+		case c.mode == modeVault:
+			c.vltHome()
+			c.setMode(modeVault)
+		case c.lastWeb == modePins, c.lastWeb == modeVault:
+			c.setMode(c.lastWeb)
 		default:
 			c.setMode(modeBrowser)
 		}
-	case "brt:web", "brt:pins":
+	case "brt:web", "brt:pins", "brt:vault":
 		if c.br.typing {
 			c.brDone(false)
 		}
 		if id == "brt:web" {
 			c.setMode(modeBrowser)
+			return true
+		}
+		if id == "brt:vault" {
+			if c.mode == modeVault {
+				c.vltHome()
+			}
+			c.setMode(modeVault)
 			return true
 		}
 		c.pinDoneIfTyping()

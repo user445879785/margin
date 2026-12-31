@@ -104,6 +104,12 @@ func main() {
 		}
 		return
 	}
+	if cmd == "vault" { // over Wi-Fi: no cable, no adb
+		if err := vaultCmd(args); err != nil {
+			fail(err)
+		}
+		return
+	}
 	var err error
 	if adbPath, err = findADB(); err != nil {
 		fail(err)
@@ -177,6 +183,8 @@ func usage() {
   margin alpine install|status|remove  Alpine Linux for the console (apk etc.)
   margin alpine run <command>    run a command inside the tablet's Alpine
   margin term                    open margin-init's root shell (takeover mode, over USB)
+  margin vault [ip]              your iCloud Obsidian vaults for the tablet, over Wi-Fi (leave it running)
+  margin vault startup on|off    start that with Windows / not any more
   margin setup                   make 'margin' work in any cmd window
 `)
 }

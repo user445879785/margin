@@ -17,6 +17,7 @@ signed kernel (which already has the drivers). Android stays installed underneat
 | `os/margin-init/` | the program that runs on the tablet instead of Android's UI (Go, linux/386) |
 | `os/margin-init/vt/` | the terminal engine behind the on-screen console |
 | `os/margin-init/ui/` | text rendering with the Go fonts, and a simple launcher (fallback) |
+| `vault.cmd`, `vault.ps1` | the PC's iCloud Obsidian vaults in the tablet's Browser > Obsidian |
 | `dev.cmd`, `dev.ps1` | build `margin-init` and run it on the tablet in one step |
 | `recon.sh` | the original read-only inspection script (bash); `margin recon` replaced it |
 | `docs/` | knowledge base and the original handoff prompt |

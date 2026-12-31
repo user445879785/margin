@@ -31,6 +31,9 @@ func (c *console) inlineRect() (image.Rectangle, bool) {
 	if c.mode == modePins {
 		typing, field = c.pins.typing, c.pins.field
 	}
+	if c.mode == modeVault {
+		typing, field = c.vlt.typing, c.vlt.field
+	}
 	if !typing || f.field != field || f.mode != c.mode || f.r.Empty() || c.page == nil {
 		return image.Rectangle{}, false
 	}

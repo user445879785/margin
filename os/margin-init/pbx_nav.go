@@ -448,7 +448,7 @@ func (c *console) pbMenuOver(p *page) *page {
 			c.pbMenuShut()
 			if it.fn != nil {
 				gen, menu := c.pageGen, c.pb.menu
-				if it.fn(); (c.mode == modePlaybox || c.mode == modePins) && c.pageGen == gen && c.pb.menu == menu {
+				if it.fn(); (c.mode == modePlaybox || c.mode == modePins || c.mode == modeVault) && c.pageGen == gen && c.pb.menu == menu {
 					c.showPage()
 				}
 			}

@@ -97,6 +97,7 @@ power on → signed kernel + ramdisk (stock, can't change) → Android init
 ```
 .\dev.cmd           build margin-init for linux/386, push + restart (or arm + reboot)
 wifi-update.cmd <ip>  same over Wi-Fi, no USB (IP remembered after the first time)
+vault.cmd             the iCloud Obsidian vaults for Browser > Obsidian (asks the tablet's code once; keep it open)
 update  (in the tablet's Terminal tab)  the tablet fetches, builds and installs it by itself
 update --local                   same, from /root/margin-src as it is (fixes made on the tablet)
 Terminal > Claude tab            Claude fixes Margin on the tablet (API key asked once)
@@ -1805,6 +1806,24 @@ GitHub is often unreachable from this PC: pull with a retry loop, or use a git b
     (done) cost twice the time. 25-33 ms on the PC in 32-bit.
   - Tests: pins_test.go against a Pinterest of our own; `MARGIN_PINS_LIVE=1` (TestPinsLive) asks the real one and
     takes the pictures. **Not verified on the tablet.**
+- [x] **Obsidian beside the web** (2026-12-31, vault_*.go, cli/vault.go, vault.cmd; user: "In the browser tab make
+  extra tab for a obsidian client that connects to icloud in my pc and uses that vault"). Browser > Obsidian
+  (modeVault): every vault in the PC's iCloud Drive (the one open in Obsidian first), folders, recent, today's note
+  from its template, search, links and backlinks, to-dos to tick, callouts to fold, tables, pictures; hold a line to
+  change it, or edit the whole note. No delete or rename. dataviewjs and sheets only say they show on the PC.
+  - The PC dials the tablet (Send to Books port, /vault/connect), so Windows' firewall needs nothing; then the tablet
+    asks and the PC answers, over TLS 1.3. Who's who: HMAC over the session's exported keying material, first with the
+    8-letter code on the tablet, then with a secret both keep (/data/condor/vault/link.json, ~/.margin/vault-link.json).
+    Two connections: notes, and pictures (scaled on the PC).
+  - vault_store.go: the notes are kept on the tablet, to read without the PC. **A change is kept as a small change
+    (vaultOp), never as a whole note**, and made on the PC's note as it is then, so the phone's changes stay; one whose
+    place is gone goes into "<note> (from the tablet ...).md". The PC saves only over the version it was shown (409
+    otherwise), and keeps the last 20 of each note in ~/.margin/vault-backup. Only .md, never a dot folder.
+  - vault_md.go reads the Markdown (and simple HTML), vault_doc.go lays it out in parts of 7,000 rows; vault_edit.go
+    draws only the rows a key changed.
+  - Tests: vault_test.go (a PC of our own), cli/vault_test.go; TestVaultLive runs the PC's real program against a real
+    iCloud folder, only reading: MARGIN_VAULT_PC, MARGIN_VAULT_ICLOUD, MARGIN_VAULT_NOTES="a|b", MARGIN_SHOTS.
+    **Not verified on the tablet.**
 - [x] **Photo to 8K** (2026-12-05, upscale/, upscale_send.go; user: "an app that turns pics from 1080p
       to 8k"). Phone page (Send to Books) card "Photo to 8K": pick a photo (JPEG/PNG/WebP/GIF, <= 40 MB,
       <= 40 MP), POST /upscale, the tablet enlarges it to fit 7680x4320 (portrait 4320x7680; 1080p = 4x
